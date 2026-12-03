@@ -1,0 +1,71 @@
+name: Release Train
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "SemVer release tag (e.g. v1.2.0)"
+        required: true
+        type: string
+      release_all:
+        description: "Tag all repos even if unchanged since last tag"
+        required: false
+        default: false
+        type: boolean
+      dry_run:
+        description: "Preview planned releases without pushing tags"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  orchestrate:
+    name: Coordinated Vraxter Release Train
+    runs-on: ubuntu-latest
+    env:
+      CGO_ENABLED: "0"
+      GOPRIVATE: github.com/vraxter/*
+    steps:
+      - name: Validate VRAXTER_ORG_TOKEN secret
+        env:
+          ORG_TOKEN: ${{ secrets.VRAXTER_ORG_TOKEN }}
+        run: |
+          if [ -z "${ORG_TOKEN:-}" ]; then
+            echo "::error::Add secret VRAXTER_ORG_TOKEN (PAT with repo write scope on vraxter/*) to run the cloud Release Train."
+            exit 1
+          fi
+
+      - name: Setup Go & Buf
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.26"
+
+      - name: Setup Buf
+        uses: bufbuild/buf-setup-action@v1
+
+      - name: Checkout Ecosystem Repositories
+        env:
+          ORG_TOKEN: ${{ secrets.VRAXTER_ORG_TOKEN }}
+        run: |
+          set -euo pipefail
+          git config --global user.name "vraxter-release-bot"
+          git config --global user.email "release-bot@vraxter.io"
+          git config --global url."https://x-access-token:${ORG_TOKEN}@github.com/vraxter/".insteadOf "https://github.com/vraxter/"
+          mkdir -p workspace
+          git clone --branch main https://github.com/vraxter/core.git workspace/vraxter-core
+          git clone --branch main https://github.com/vraxter/sdks.git workspace/sdks
+          git clone --branch main https://github.com/vraxter/hub.git workspace/hub
+          git clone --branch main https://github.com/vraxter/ui.git workspace/ui
+          git clone --branch main https://github.com/vraxter/vraxter.git workspace/vraxter
+
+      - name: Run Release Orchestrator
+        run: |
+          set -euo pipefail
+          chmod +x workspace/vraxter/scripts/release.sh
+          flags=()
+          if [ "${{ inputs.release_all }}" = "true" ]; then flags+=(--all); fi
+          if [ "${{ inputs.dry_run }}" = "true" ]; then flags+=(--dry-run); fi
+          workspace/vraxter/scripts/release.sh "${{ inputs.version }}" "${flags[@]}"
