@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Build & Test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      CGO_ENABLED: "0"
+      GOPRIVATE: "github.com/vraxter/*"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure private module auth for github.com/vraxter/*
+        shell: bash
+        env:
+          ORG_TOKEN: ${{ secrets.VRAXTER_ORG_TOKEN }}
+          CORE_TOKEN: ${{ secrets.VRAXTER_CORE_TOKEN }}
+        run: |
+          TOKEN="${ORG_TOKEN:-${CORE_TOKEN:-}}"
+          if [ -n "$TOKEN" ]; then
+            git config --global url."https://x-access-token:${TOKEN}@github.com/vraxter/".insteadOf "https://github.com/vraxter/"
+          fi
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Vet and Test
+        shell: bash
+        run: |
+          go vet ./...
+          go test -count=1 -v ./...
+
+      - name: Build unified vraxter binary
+        shell: bash
+        run: |
+          go build -trimpath -ldflags="-s -w" ./cmd/vraxter

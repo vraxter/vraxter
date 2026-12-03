@@ -1,0 +1,89 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build Static Unified vraxter Binaries & Publish Release
+    runs-on: ubuntu-latest
+    env:
+      CGO_ENABLED: "0"
+      GOPRIVATE: "github.com/vraxter/*"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Configure private module auth for github.com/vraxter/*
+        env:
+          ORG_TOKEN: ${{ secrets.VRAXTER_ORG_TOKEN }}
+          CORE_TOKEN: ${{ secrets.VRAXTER_CORE_TOKEN }}
+        run: |
+          set -euo pipefail
+          TOKEN="${ORG_TOKEN:-${CORE_TOKEN:-}}"
+          if [ -n "$TOKEN" ]; then
+            git config --global url."https://x-access-token:${TOKEN}@github.com/vraxter/".insteadOf "https://github.com/vraxter/"
+          fi
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Pre-Release Sanity Gate
+        run: |
+          set -euo pipefail
+          go vet ./...
+          go test -count=1 ./...
+
+      - name: Build Reproducible Cross-Platform vraxter Archives (CGO_ENABLED=0)
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          COMMIT="${GITHUB_SHA::8}"
+          DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          LDFLAGS="-s -w -X main.version=${TAG} -X main.commit=${COMMIT} -X main.date=${DATE}"
+
+          for target in "linux/amd64" "linux/arm64" "darwin/arm64" "windows/amd64"; do
+            os="${target%/*}"
+            arch="${target#*/}"
+            ext=""
+            if [ "$os" = "windows" ]; then ext=".exe"; fi
+            stage="dist/vraxter_${TAG}_${os}_${arch}"
+            mkdir -p "$stage"
+            echo "Building vraxter (${os}/${arch})..."
+            CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -trimpath -ldflags="$LDFLAGS" -o "${stage}/vraxter${ext}" ./cmd/vraxter
+            cp README.md "$stage/"
+            if [ "$os" = "windows" ]; then
+              (cd dist && zip -qr "vraxter_${TAG}_${os}_${arch}.zip" "vraxter_${TAG}_${os}_${arch}")
+            else
+              tar -C dist -czf "dist/vraxter_${TAG}_${os}_${arch}.tar.gz" "vraxter_${TAG}_${os}_${arch}"
+            fi
+            rm -rf "$stage"
+          done
+          (cd dist && sha256sum *.tar.gz *.zip > SHA256SUMS.txt && sha256sum -c SHA256SUMS.txt)
+          ls -lh dist/
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/*.tar.gz dist/*.zip dist/SHA256SUMS.txt --clobber
+          else
+            gh release create "$TAG" dist/*.tar.gz dist/*.zip dist/SHA256SUMS.txt \
+              --title "Vraxter Sovereign Execution Trust Kernel ${TAG}" \
+              --generate-notes
+          fi
