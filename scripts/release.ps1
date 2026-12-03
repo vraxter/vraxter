@@ -39,13 +39,19 @@ $repos = @(
 
 function Get-RepoPath($dir) { Join-Path $WorkspaceRoot $dir }
 
+function Get-LatestVersionTag($path) {
+    $t = (git -C $path tag -l "v*" --sort=-v:refname | Select-Object -First 1)
+    if ($null -eq $t) { return "" }
+    return "$t".Trim()
+}
+
 function Has-UnreleasedChanges($path) {
-    $lastTag = (git -C $path describe --tags --abbrev=0 --match "v*" 2>$null)
-    if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($lastTag)) {
-        $commits = (git -C $path rev-list --count HEAD 2>$null)
+    $lastTag = Get-LatestVersionTag $path
+    if ([string]::IsNullOrWhiteSpace($lastTag)) {
+        $commits = (git -C $path rev-list --count HEAD)
         return ([int]$commits -gt 0)
     }
-    $ahead = (git -C $path rev-list --count "$lastTag..HEAD" 2>$null)
+    $ahead = (git -C $path rev-list --count "$lastTag..HEAD")
     return ([int]$ahead -gt 0)
 }
 
@@ -86,7 +92,7 @@ foreach ($r in $repos) {
 
     $changed = Has-UnreleasedChanges $p
     if (-not $All -and -not $changed -and -not $needsDepBump) {
-        $last = (git -C $p describe --tags --abbrev=0 --match "v*" 2>$null)
+        $last = Get-LatestVersionTag $p
         Write-Host "[UNCHANGED] $($r.Key) (at $last) — skipping." -ForegroundColor DarkGray
         continue
     }
