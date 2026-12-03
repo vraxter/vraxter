@@ -22,9 +22,9 @@ import (
 
 const (
 	// OfficialHubRootPubKeyHex is the pinned Ed25519 public key for Vraxter Hub catalog signatures.
-	OfficialHubRootPubKeyHex = "4761fdb70a762422d1c91f31895c831aec8bc8f995e47c874b61ed8a1124dbe1"
+	OfficialHubRootPubKeyHex = "4468ee791ec402d63c4b60fc81d1bb2683657c4c400004033cb08194617cf3cc"
 	// OfficialAuthorPubKeyHex is the pinned Ed25519 public key for official Vraxter-signed WASM skills.
-	OfficialAuthorPubKeyHex = "691396c32bd22f48ab89e41bc0d3a22e53f941c8d11298d6ce5d09804d6b7fc9"
+	OfficialAuthorPubKeyHex = "1cc37b18621f556761209a7ff7ba1f122774b15bffa1df7afbca7f285ab1186a"
 	// DefaultHubRegistryURL is the default HTTPS registry endpoint for Vraxter Hub.
 	DefaultHubRegistryURL = "https://hub.vraxter.io/registry"
 	// DefaultLocalOllamaURL is the default loopback Ollama endpoint.
