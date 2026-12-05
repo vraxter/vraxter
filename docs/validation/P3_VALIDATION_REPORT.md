@@ -1,7 +1,9 @@
 # Vraxter P3 Validation & Production Readiness Report (`Hito 4`)
 
-**Release:** `vraxter/core v1.6.0` · `vraxter/vraxter v1.6.0` · `vraxter/sdks v1.1.0`  
-**Compiler / Environment:** `go1.26.3`, `CGO_ENABLED=0`, Intel Core i5-8400 (6 cores) local baseline + GitHub Actions 4-Platform Native Matrix (`linux/amd64`, `windows/amd64`, `linux/arm64`, `darwin/arm64`).
+**Release:** `vraxter/core v1.6.1` · `vraxter/vraxter v1.6.1` · `vraxter/sdks v1.1.0`  
+**Compiler / Environment:** `go1.26.3`, `CGO_ENABLED=0`, Intel Core i5-8400 (6 cores) local baseline + GitHub Actions 4-Platform Native Matrix (`ubuntu-latest`, `windows-latest`, `ubuntu-24.04-arm`, `macos-latest`).
+
+> **Real Bug Caught & Fixed by P3.2 `-race` Soak:** The concurrent multi-worker soak test under Linux `-race` detected a real shared-slice data race in `VerticalConfig.Normalize()` (`pkg/config/vertical.go`) when concurrent `ComputeExecutionContextHash` calls normalized `Security.RBAC.Bindings` in place. Fixed in `vraxter/core v1.6.1` by cloning the slice before normalization; subsequently verified 0 races across all packages!
 
 ---
 
