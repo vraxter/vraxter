@@ -1,4 +1,4 @@
-// Package web implements the P2.3 Secure Admin Web Console BFF.
+// Package web implements the Vraxter Operations Console BFF.
 //
 // Security invariant: this package communicates with Vraxter exclusively over
 // gRPC (UDS / mTLS 1.3). It NEVER accesses SQLite, config.yaml, or key files
@@ -9,6 +9,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
+	"embed"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -23,7 +24,11 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	vraxterv1 "github.com/vraxter/core/pkg/api/v1"
+	"github.com/vraxter/ui/theme"
 )
+
+//go:embed assets/index.html assets/app.css assets/app.js
+var consoleAssets embed.FS
 
 const (
 	sessionCookieName = "vx_session"
@@ -32,7 +37,7 @@ const (
 	maxBodyBytes      = 1 << 20
 )
 
-// Config configures the hardened gRPC-only Admin Web BFF.
+// Config configures the hardened gRPC-only Vraxter Operations Console BFF.
 type Config struct {
 	TenantID       string
 	VerticalID     string
@@ -51,20 +56,27 @@ type webSession struct {
 	Revoked   bool
 }
 
-// BFF serves the 3 operational areas (Operations, Administration,
-// Observability & Audit) exclusively over gRPC with CSRF + HttpOnly/SameSite
-// cookie + TTL + active session revocation enforcement.
+// BFF serves the Vraxter Operations Console (Operations, Intelligence,
+// Governance, Infrastructure, Evidence & Audit, and Administration) exclusively
+// over gRPC with CSRF + HttpOnly/SameSite cookie + TTL + active session
+// revocation enforcement and Server-Sent Events live telemetry streaming.
 type BFF struct {
 	cfg        Config
 	token      string
 	now        func() time.Time
 	rpcTimeout time.Duration
+	tokensCSS  []byte
 
-	configCli vraxterv1.ConfigServiceClient
-	auditCli  vraxterv1.AuditServiceClient
-	approvCli vraxterv1.ApprovalServiceClient
-	objCli    vraxterv1.ObjectiveServiceClient
-	adminCli  vraxterv1.AdminServiceClient
+	configCli   vraxterv1.ConfigServiceClient
+	auditCli    vraxterv1.AuditServiceClient
+	approvCli   vraxterv1.ApprovalServiceClient
+	objCli      vraxterv1.ObjectiveServiceClient
+	adminCli    vraxterv1.AdminServiceClient
+	skillCli    vraxterv1.SkillServiceClient
+	sessionCli  vraxterv1.SessionServiceClient
+	topoCli     vraxterv1.TopologyServiceClient
+	playbookCli vraxterv1.PlaybookServiceClient
+	eventCli    vraxterv1.EventServiceClient
 
 	mu       sync.RWMutex
 	sessions map[string]*webSession
@@ -72,7 +84,7 @@ type BFF struct {
 	mux      *http.ServeMux
 }
 
-// NewBFF constructs a strictly gRPC-only Admin Web BFF bound to conn.
+// NewBFF constructs a strictly gRPC-only Operations Console BFF bound to conn.
 func NewBFF(conn *grpc.ClientConn, cfg Config) (*BFF, error) {
 	if conn == nil {
 		return nil, errors.New("gRPC client connection is required")
@@ -96,18 +108,24 @@ func NewBFF(conn *grpc.ClientConn, cfg Config) (*BFF, error) {
 	}
 
 	b := &BFF{
-		cfg:        cfg,
-		token:      tok,
-		now:        nowFn,
-		rpcTimeout: cfg.RPCTimeout,
-		configCli:  vraxterv1.NewConfigServiceClient(conn),
-		auditCli:   vraxterv1.NewAuditServiceClient(conn),
-		approvCli:  vraxterv1.NewApprovalServiceClient(conn),
-		objCli:     vraxterv1.NewObjectiveServiceClient(conn),
-		adminCli:   vraxterv1.NewAdminServiceClient(conn),
-		sessions:   make(map[string]*webSession),
-		revoked:    make(map[string]bool),
-		mux:        http.NewServeMux(),
+		cfg:         cfg,
+		token:       tok,
+		now:         nowFn,
+		rpcTimeout:  cfg.RPCTimeout,
+		tokensCSS:   []byte(theme.ExportCSSVars()),
+		configCli:   vraxterv1.NewConfigServiceClient(conn),
+		auditCli:    vraxterv1.NewAuditServiceClient(conn),
+		approvCli:   vraxterv1.NewApprovalServiceClient(conn),
+		objCli:      vraxterv1.NewObjectiveServiceClient(conn),
+		adminCli:    vraxterv1.NewAdminServiceClient(conn),
+		skillCli:    vraxterv1.NewSkillServiceClient(conn),
+		sessionCli:  vraxterv1.NewSessionServiceClient(conn),
+		topoCli:     vraxterv1.NewTopologyServiceClient(conn),
+		playbookCli: vraxterv1.NewPlaybookServiceClient(conn),
+		eventCli:    vraxterv1.NewEventServiceClient(conn),
+		sessions:    make(map[string]*webSession),
+		revoked:     make(map[string]bool),
+		mux:         http.NewServeMux(),
 	}
 	b.registerRoutes()
 	return b, nil
@@ -122,7 +140,7 @@ func (b *BFF) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Frame-Options", "DENY")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'")
+	w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'")
 	b.mux.ServeHTTP(w, r)
 }
 
@@ -162,27 +180,100 @@ func (b *BFF) RevokePrincipal(operator string) int {
 }
 
 func (b *BFF) registerRoutes() {
+	// Embedded Offline SPA & Canonical TUI Theme Tokens
 	b.mux.HandleFunc("/", b.handleDashboard)
+	b.mux.HandleFunc("/assets/tokens.css", b.handleTokensCSS)
+	b.mux.HandleFunc("/assets/app.css", b.handleEmbeddedAsset("assets/app.css", "text/css; charset=utf-8"))
+	b.mux.HandleFunc("/assets/app.js", b.handleEmbeddedAsset("assets/app.js", "application/javascript; charset=utf-8"))
+
+	// Session Authentication
 	b.mux.HandleFunc("/api/auth/login", b.handleLogin)
+	b.mux.HandleFunc("/api/auth/me", b.requireAuth(false, b.handleMe))
 	b.mux.HandleFunc("/api/auth/logout", b.requireAuth(true, b.handleLogout))
 
-	// Area 1: Operations
+	// Real-Time Server-Sent Events (bridging gRPC EventService.SubscribeTelemetry)
+	b.mux.HandleFunc("/api/events/stream", b.requireAuth(false, b.handleTelemetrySSE))
+
+	// Operations, Objectives & Workflows
 	b.mux.HandleFunc("/api/operations/objectives", b.requireAuth(false, b.handleListObjectives))
+	b.mux.HandleFunc("/api/operations/objectives/get", b.requireAuth(false, b.handleGetObjective))
+	b.mux.HandleFunc("/api/operations/objectives/create", b.requireAuth(true, b.handleCreateObjective))
+	b.mux.HandleFunc("/api/operations/objectives/resume", b.requireAuth(true, b.handleResumeObjective))
+	b.mux.HandleFunc("/api/operations/objectives/abort", b.requireAuth(true, b.handleAbortObjective))
 	b.mux.HandleFunc("/api/operations/approvals", b.requireAuth(false, b.handleListApprovals))
 	b.mux.HandleFunc("/api/operations/approvals/resolve", b.requireAuth(true, b.handleResolveApproval))
 
-	// Area 2: Administration
+	// Intelligence Workspace (SessionService + PlanGate + Playbooks)
+	b.mux.HandleFunc("/api/intelligence/sessions", b.requireAuth(false, b.handleListSessions))
+	b.mux.HandleFunc("/api/intelligence/sessions/get", b.requireAuth(false, b.handleGetSession))
+	b.mux.HandleFunc("/api/intelligence/sessions/create", b.requireAuth(true, b.handleCreateSession))
+	b.mux.HandleFunc("/api/intelligence/converse", b.requireAuth(true, b.handleConverse))
+	b.mux.HandleFunc("/api/intelligence/resolve-plan", b.requireAuth(true, b.handleResolvePlan))
+	b.mux.HandleFunc("/api/intelligence/playbooks", b.requireAuth(false, b.handleSearchPlaybooks))
+
+	// Capabilities & Skills
+	b.mux.HandleFunc("/api/capabilities", b.requireAuth(false, b.handleListCapabilities))
+	b.mux.HandleFunc("/api/skills", b.requireAuth(false, b.handleListSkills))
+	b.mux.HandleFunc("/api/skills/inspect", b.requireAuth(false, b.handleInspectSkill))
+	b.mux.HandleFunc("/api/skills/execute", b.requireAuth(true, b.handleExecuteSkill))
+
+	// Infrastructure & Topology
+	b.mux.HandleFunc("/api/health", b.requireAuth(false, b.handleHealth))
+	b.mux.HandleFunc("/api/config", b.requireAuth(false, b.handleGetConfig))
+	b.mux.HandleFunc("/api/topology/blast", b.requireAuth(false, b.handleBlastRadius))
+
+	// Evidence & Audit
+	b.mux.HandleFunc("/api/audit/verify", b.requireAuth(false, b.handleAuditVerify))
+	b.mux.HandleFunc("/api/audit/query", b.requireAuth(false, b.handleAuditQuery))
+	b.mux.HandleFunc("/api/evidence/export", b.requireAuth(false, b.handleExportEvidence))
+	b.mux.HandleFunc("/api/evidence/verify", b.requireAuth(true, b.handleVerifyEvidence))
+
+	// Administration & Governance
 	b.mux.HandleFunc("/api/admin/revocations", b.requireAuth(false, b.handleListRevocations))
 	b.mux.HandleFunc("/api/admin/revoke", b.requireAuth(true, b.handleRevoke))
 	b.mux.HandleFunc("/api/admin/config/history", b.requireAuth(false, b.handleConfigHistory))
 	b.mux.HandleFunc("/api/admin/config/diff", b.requireAuth(false, b.handleConfigDiff))
 	b.mux.HandleFunc("/api/admin/config/rollback", b.requireAuth(true, b.handleConfigRollback))
+	b.mux.HandleFunc("/api/admin/config/apply-proposal", b.requireAuth(true, b.handleApplySignedProposal))
+}
 
-	// Area 3: Observability & Audit
-	b.mux.HandleFunc("/api/audit/verify", b.requireAuth(false, b.handleAuditVerify))
-	b.mux.HandleFunc("/api/audit/query", b.requireAuth(false, b.handleAuditQuery))
-	b.mux.HandleFunc("/api/health", b.requireAuth(false, b.handleHealth))
-	b.mux.HandleFunc("/api/evidence/export", b.requireAuth(false, b.handleExportEvidence))
+func (b *BFF) handleDashboard(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path != "/" {
+		http.NotFound(w, r)
+		return
+	}
+	raw, err := consoleAssets.ReadFile("assets/index.html")
+	if err != nil {
+		http.Error(w, "console UI unavailable", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_, _ = w.Write(raw)
+}
+
+func (b *BFF) handleTokensCSS(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSONError(w, http.StatusMethodNotAllowed, "GET required")
+		return
+	}
+	w.Header().Set("Content-Type", "text/css; charset=utf-8")
+	_, _ = w.Write(b.tokensCSS)
+}
+
+func (b *BFF) handleEmbeddedAsset(path, contentType string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			writeJSONError(w, http.StatusMethodNotAllowed, "GET required")
+			return
+		}
+		raw, err := consoleAssets.ReadFile(path)
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", contentType)
+		_, _ = w.Write(raw)
+	}
 }
 
 func (b *BFF) handleLogin(w http.ResponseWriter, r *http.Request) {
@@ -227,13 +318,25 @@ func (b *BFF) handleLogin(w http.ResponseWriter, r *http.Request) {
 		Expires:  sess.ExpiresAt,
 	})
 	writeJSON(w, http.StatusOK, map[string]any{
-		"operator":   sess.Operator,
-		"csrf_token": sess.CSRFToken,
-		"expires_at": sess.ExpiresAt.Format(time.RFC3339),
+		"operator":    sess.Operator,
+		"csrf_token":  sess.CSRFToken,
+		"expires_at":  sess.ExpiresAt.Format(time.RFC3339),
+		"tenant_id":   b.cfg.TenantID,
+		"vertical_id": b.cfg.VerticalID,
 	})
 }
 
-func (b *BFF) handleLogout(w http.ResponseWriter, r *http.Request, sess *webSession) {
+func (b *BFF) handleMe(w http.ResponseWriter, _ *http.Request, sess *webSession) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"operator":    sess.Operator,
+		"csrf_token":  sess.CSRFToken,
+		"expires_at":  sess.ExpiresAt.Format(time.RFC3339),
+		"tenant_id":   b.cfg.TenantID,
+		"vertical_id": b.cfg.VerticalID,
+	})
+}
+
+func (b *BFF) handleLogout(w http.ResponseWriter, _ *http.Request, sess *webSession) {
 	b.RevokeSession(sess.ID)
 	http.SetCookie(w, &http.Cookie{
 		Name:     sessionCookieName,
@@ -288,50 +391,6 @@ func (b *BFF) requireAuth(mutating bool, next func(http.ResponseWriter, *http.Re
 
 func (b *BFF) rpcCtx(r *http.Request) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(r.Context(), b.rpcTimeout)
-}
-
-func (b *BFF) handleListObjectives(w http.ResponseWriter, r *http.Request, _ *webSession) {
-	ctx, cancel := b.rpcCtx(r)
-	defer cancel()
-	resp, err := b.objCli.ListObjectives(ctx, &vraxterv1.ListObjectivesRequest{
-		TenantId: b.cfg.TenantID, VerticalId: b.cfg.VerticalID, Limit: 50,
-	})
-	writeProtoOrErr(w, resp, err)
-}
-
-func (b *BFF) handleListApprovals(w http.ResponseWriter, r *http.Request, _ *webSession) {
-	ctx, cancel := b.rpcCtx(r)
-	defer cancel()
-	resp, err := b.approvCli.ListPending(ctx, &vraxterv1.ListPendingRequest{
-		TenantId: b.cfg.TenantID, VerticalId: b.cfg.VerticalID,
-	})
-	writeProtoOrErr(w, resp, err)
-}
-
-func (b *BFF) handleResolveApproval(w http.ResponseWriter, r *http.Request, _ *webSession) {
-	var req struct {
-		ApprovalID         string          `json:"approval_id"`
-		Nonce              string          `json:"nonce"`
-		Decision           string          `json:"decision"`
-		Reason             string          `json:"reason"`
-		SignedApprovalJSON json.RawMessage `json:"signed_approval,omitempty"`
-	}
-	if err := decodeLimitedJSON(r, &req); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "invalid JSON")
-		return
-	}
-	ctx, cancel := b.rpcCtx(r)
-	defer cancel()
-	resp, err := b.approvCli.ResolveApproval(ctx, &vraxterv1.ResolveApprovalRequest{
-		TenantId:           b.cfg.TenantID,
-		VerticalId:         b.cfg.VerticalID,
-		ApprovalId:         req.ApprovalID,
-		Nonce:              req.Nonce,
-		Decision:           req.Decision,
-		Reason:             req.Reason,
-		SignedApprovalJson: req.SignedApprovalJSON,
-	})
-	writeProtoOrErr(w, resp, err)
 }
 
 func (b *BFF) handleListRevocations(w http.ResponseWriter, r *http.Request, _ *webSession) {
@@ -427,59 +486,24 @@ func (b *BFF) handleConfigRollback(w http.ResponseWriter, r *http.Request, _ *we
 	writeRawJSON(w, http.StatusOK, resp.GetVersionJson())
 }
 
-func (b *BFF) handleAuditVerify(w http.ResponseWriter, r *http.Request, _ *webSession) {
-	ctx, cancel := b.rpcCtx(r)
-	defer cancel()
-	resp, err := b.auditCli.VerifyChain(ctx, &vraxterv1.VerifyChainRequest{
-		TenantId: b.cfg.TenantID, VerticalId: b.cfg.VerticalID,
-	})
-	writeProtoOrErr(w, resp, err)
-}
-
-func (b *BFF) handleAuditQuery(w http.ResponseWriter, r *http.Request, _ *webSession) {
-	ctx, cancel := b.rpcCtx(r)
-	defer cancel()
-	resp, err := b.auditCli.QueryAudit(ctx, &vraxterv1.QueryAuditRequest{
-		TenantId: b.cfg.TenantID, VerticalId: b.cfg.VerticalID,
-		Kind: r.URL.Query().Get("kind"), Limit: 50,
-	})
-	writeProtoOrErr(w, resp, err)
-}
-
-func (b *BFF) handleHealth(w http.ResponseWriter, r *http.Request, _ *webSession) {
-	ctx, cancel := b.rpcCtx(r)
-	defer cancel()
-	resp, err := b.configCli.GetHealth(ctx, &vraxterv1.GetHealthRequest{
-		TenantId: b.cfg.TenantID, VerticalId: b.cfg.VerticalID,
-	})
-	writeProtoOrErr(w, resp, err)
-}
-
-func (b *BFF) handleExportEvidence(w http.ResponseWriter, r *http.Request, _ *webSession) {
-	objID := strings.TrimSpace(r.URL.Query().Get("objective_id"))
-	if objID == "" {
-		writeJSONError(w, http.StatusBadRequest, "objective_id query param is required")
+func (b *BFF) handleApplySignedProposal(w http.ResponseWriter, r *http.Request, _ *webSession) {
+	var req struct {
+		Proposal json.RawMessage `json:"proposal"`
+	}
+	if err := decodeLimitedJSON(r, &req); err != nil || len(req.Proposal) == 0 {
+		writeJSONError(w, http.StatusBadRequest, "proposal JSON is required")
 		return
 	}
 	ctx, cancel := b.rpcCtx(r)
 	defer cancel()
-	resp, err := b.objCli.ExportEvidence(ctx, &vraxterv1.ExportEvidenceRequest{
-		TenantId: b.cfg.TenantID, VerticalId: b.cfg.VerticalID, ObjectiveId: objID,
+	resp, err := b.adminCli.ApplySignedProposal(ctx, &vraxterv1.ApplySignedProposalRequest{
+		TenantId: b.cfg.TenantID, VerticalId: b.cfg.VerticalID, ProposalJson: req.Proposal,
 	})
 	if err != nil {
 		writeJSONError(w, http.StatusBadGateway, err.Error())
 		return
 	}
-	writeRawJSON(w, http.StatusOK, resp.GetBundleJson())
-}
-
-func (b *BFF) handleDashboard(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path != "/" {
-		http.NotFound(w, r)
-		return
-	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_, _ = w.Write([]byte(dashboardHTML))
+	writeRawJSON(w, http.StatusOK, resp.GetVersionJson())
 }
 
 func decodeLimitedJSON(r *http.Request, dst any) error {
@@ -493,7 +517,7 @@ func writeProtoOrErr(w http.ResponseWriter, msg proto.Message, err error) {
 		writeJSONError(w, http.StatusBadGateway, err.Error())
 		return
 	}
-	raw, mErr := (protojson.MarshalOptions{UseProtoNames: true}).Marshal(msg)
+	raw, mErr := (protojson.MarshalOptions{UseProtoNames: true, EmitUnpopulated: false}).Marshal(msg)
 	if mErr != nil {
 		writeJSONError(w, http.StatusInternalServerError, "marshal error")
 		return
@@ -524,60 +548,3 @@ func randomHex(nBytes int) string {
 	_, _ = rand.Read(buf)
 	return hex.EncodeToString(buf)
 }
-
-const dashboardHTML = `<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<title>Vraxter Admin Console (gRPC-Only BFF)</title>
-<style>
-  body { background:#0b0f17; color:#e6edf3; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; margin:0; padding:24px; }
-  h1 { color:#58a6ff; margin-top:0; }
-  .grid { display:grid; grid-template-columns:repeat(3,1fr); gap:16px; }
-  .card { background:#161b22; border:1px solid #30363d; border-radius:8px; padding:16px; }
-  input,button { background:#0d1117; color:#e6edf3; border:1px solid #30363d; padding:6px 10px; border-radius:4px; }
-  button { background:#238636; border-color:#2ea043; cursor:pointer; }
-  pre { background:#0d1117; padding:10px; border-radius:6px; overflow:auto; max-height:260px; font-size:12px; }
-</style>
-</head>
-<body>
-<h1>Vraxter Sovereign Trust Kernel — Admin Console</h1>
-<p>Strictly gRPC-only BFF (zero direct SQLite, config.yaml, or key file access). Areas: <b>Operations</b>, <b>Administration</b>, <b>Observability &amp; Audit</b>.</p>
-<div class="card" style="margin-bottom:16px">
-  <input id="tok" type="password" placeholder="Bootstrap session token" size="42">
-  <input id="op" type="text" placeholder="Operator ID" value="local-admin">
-  <button onclick="login()">Sign In</button>
-  <button onclick="refreshAll()">Refresh</button>
-  <span id="status"></span>
-</div>
-<div class="grid">
-  <div class="card"><h3>1. Operations</h3><pre id="ops">Sign in to inspect objectives &amp; pending HITL approvals.</pre></div>
-  <div class="card"><h3>2. Administration</h3><pre id="adm">Sign in to inspect config versions &amp; revocations.</pre></div>
-  <div class="card"><h3>3. Observability &amp; Audit</h3><pre id="aud">Sign in to inspect AuditLedger chain &amp; health.</pre></div>
-</div>
-<script>
-let csrf = "";
-async function login() {
-  const r = await fetch("/api/auth/login", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({token:document.getElementById("tok").value, operator:document.getElementById("op").value})});
-  const j = await r.json();
-  if (!r.ok) { document.getElementById("status").textContent = "ERR: " + j.error; return; }
-  csrf = j.csrf_token;
-  document.getElementById("status").textContent = "Authenticated as " + j.operator;
-  refreshAll();
-}
-async function refreshAll() {
-  const [obj, app, hist, rev, ver, hlth] = await Promise.all([
-    fetch("/api/operations/objectives").then(r=>r.json()),
-    fetch("/api/operations/approvals").then(r=>r.json()),
-    fetch("/api/admin/config/history").then(r=>r.json()),
-    fetch("/api/admin/revocations").then(r=>r.json()),
-    fetch("/api/audit/verify").then(r=>r.json()),
-    fetch("/api/health").then(r=>r.json()),
-  ]);
-  document.getElementById("ops").textContent = JSON.stringify({objectives:obj, approvals:app}, null, 2);
-  document.getElementById("adm").textContent = JSON.stringify({config_history:hist, revocations:rev}, null, 2);
-  document.getElementById("aud").textContent = JSON.stringify({health:hlth, audit_verify:ver}, null, 2);
-}
-</script>
-</body>
-</html>`

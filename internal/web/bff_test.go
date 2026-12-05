@@ -26,19 +26,21 @@ import (
 	"github.com/vraxter/core/pkg/runtime"
 )
 
-// TestBFF_StaticGuardrail_ZeroDirectDiskAccess guarantees bff.go strictly talks
-// over gRPC and NEVER imports os, database/sql, or pkg/config.
+// TestBFF_StaticGuardrail_ZeroDirectDiskAccess guarantees every non-test Go file
+// in internal/web strictly talks over gRPC and NEVER imports os, database/sql, or pkg/config.
 func TestBFF_StaticGuardrail_ZeroDirectDiskAccess(t *testing.T) {
 	fset := token.NewFileSet()
-	f, err := parser.ParseFile(fset, "bff.go", nil, parser.ImportsOnly)
-	if err != nil {
-		t.Fatalf("parse bff.go: %v", err)
-	}
 	forbidden := []string{`"os"`, `"database/sql"`, `"github.com/vraxter/core/pkg/config"`, `"io/ioutil"`}
-	for _, imp := range f.Imports {
-		for _, bad := range forbidden {
-			if imp.Path.Value == bad {
-				t.Fatalf("SECURITY VIOLATION: Admin Web BFF must be strictly gRPC-only; forbidden import %s found", bad)
+	for _, file := range []string{"bff.go", "handlers_ops.go", "handlers_sse.go"} {
+		f, err := parser.ParseFile(fset, file, nil, parser.ImportsOnly)
+		if err != nil {
+			t.Fatalf("parse %s: %v", file, err)
+		}
+		for _, imp := range f.Imports {
+			for _, bad := range forbidden {
+				if imp.Path.Value == bad {
+					t.Fatalf("SECURITY VIOLATION in %s: Web BFF must be strictly gRPC-only; forbidden import %s found", file, bad)
+				}
 			}
 		}
 	}

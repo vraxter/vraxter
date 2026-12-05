@@ -1,0 +1,242 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Vraxter Operations Console — Sovereign Execution-Trust Platform</title>
+  <link rel="stylesheet" href="/assets/tokens.css">
+  <link rel="stylesheet" href="/assets/app.css">
+</head>
+<body>
+  <!-- Authentication Gate (Bootstrap Token -> HttpOnly SameSite=Strict Session + CSRF) -->
+  <div id="auth-gate" class="auth-gate">
+    <div class="auth-card">
+      <div class="auth-brand">
+        <span class="brand-mark" aria-hidden="true">═(●)═</span>
+        <div>
+          <h1>VRAXTER</h1>
+          <p class="auth-subtitle">Sovereign Operations &amp; Execution Console</p>
+        </div>
+      </div>
+      <div class="auth-rule"></div>
+      <p class="auth-desc">
+        Strictly gRPC-only BFF over local UDS / mTLS 1.3. Zero direct SQLite, config, or private key access.
+      </p>
+      <form id="login-form" class="auth-form">
+        <label class="field">
+          <span>Bootstrap Session Token</span>
+          <input id="login-token" type="password" autocomplete="off" placeholder="Paste bootstrap token from vraxter web stdout" required>
+        </label>
+        <label class="field">
+          <span>Operator Principal ID</span>
+          <input id="login-operator" type="text" value="local-admin" placeholder="e.g. local-admin" required>
+        </label>
+        <div id="login-error" class="inline-error hidden"></div>
+        <button type="submit" class="btn btn-copper btn-block">Authenticate Session</button>
+      </form>
+      <div class="auth-footer">
+        <span class="dot dot-emerald"></span>
+        <span>100% Offline Air-Gap Ready · Ed25519 Verified Ledger</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- Main Sovereign Operations Console Shell -->
+  <div id="console-shell" class="console-shell hidden">
+    <!-- Persistent Left Navigation Sidebar -->
+    <aside class="sidebar">
+      <div class="sidebar-header">
+        <div class="sidebar-brand">
+          <span class="brand-mark">═(●)═</span>
+          <div>
+            <div class="brand-title">VRAXTER</div>
+            <div class="brand-status">
+              <span id="sb-conn-dot" class="dot dot-emerald"></span>
+              <span id="sb-conn-text">Connected</span>
+            </div>
+          </div>
+        </div>
+        <div class="org-pill">
+          <span class="org-label">Scope</span>
+          <span id="sb-scope" class="org-value">default / secops</span>
+        </div>
+        <!-- Two Experiences, One Platform Switcher -->
+        <div class="exp-switch" role="tablist" aria-label="Console experience">
+          <button type="button" class="exp-btn active" data-exp="operations">Operations</button>
+          <button type="button" class="exp-btn" data-exp="administration">Administration</button>
+        </div>
+      </div>
+
+      <nav class="sidebar-nav" aria-label="Primary navigation">
+        <div class="nav-group" data-group="operations">
+          <div class="nav-group-label">OPERATIONS</div>
+          <button class="nav-item active" data-view="overview">
+            <span class="nav-glyph">◈</span>
+            <span class="nav-meta"><strong>Overview</strong><small>Operational posture</small></span>
+          </button>
+          <button class="nav-item" data-view="objectives">
+            <span class="nav-glyph">◎</span>
+            <span class="nav-meta"><strong>Objectives</strong><small>Goals &amp; acceptance</small></span>
+            <span id="badge-objectives" class="nav-badge">0</span>
+          </button>
+          <button class="nav-item" data-view="workflows">
+            <span class="nav-glyph">⑂</span>
+            <span class="nav-meta"><strong>Workflows</strong><small>DAGs &amp; execution</small></span>
+          </button>
+          <button class="nav-item" data-view="intelligence">
+            <span class="nav-glyph">✦</span>
+            <span class="nav-meta"><strong>Intelligence</strong><small>Guided workspace</small></span>
+          </button>
+          <button class="nav-item" data-view="secops">
+            <span class="nav-glyph">⛨</span>
+            <span class="nav-meta"><strong>Security Operations</strong><small>Vertical console</small></span>
+          </button>
+          <button class="nav-item" data-view="infrastructure">
+            <span class="nav-glyph">⬢</span>
+            <span class="nav-meta"><strong>Infrastructure</strong><small>Nodes &amp; topology</small></span>
+          </button>
+          <button class="nav-item" data-view="evidence">
+            <span class="nav-glyph">❖</span>
+            <span class="nav-meta"><strong>Evidence &amp; Audit</strong><small>Bundles &amp; ledger</small></span>
+          </button>
+        </div>
+
+        <div class="nav-group" data-group="administration">
+          <div class="nav-group-label">AUTHORITY &amp; PLATFORM</div>
+          <button class="nav-item" data-view="capabilities">
+            <span class="nav-glyph">⌘</span>
+            <span class="nav-meta"><strong>Capabilities</strong><small>Skills &amp; registry</small></span>
+            <span id="badge-capabilities" class="nav-badge">0</span>
+          </button>
+          <button class="nav-item" data-view="governance">
+            <span class="nav-glyph">⚖</span>
+            <span class="nav-meta"><strong>Governance</strong><small>Approvals &amp; RBAC</small></span>
+            <span id="badge-approvals" class="nav-badge badge-amber hidden">0</span>
+          </button>
+          <button class="nav-item" data-view="administration">
+            <span class="nav-glyph">⚙</span>
+            <span class="nav-meta"><strong>Administration</strong><small>Config &amp; versions</small></span>
+          </button>
+        </div>
+      </nav>
+
+      <!-- Local Node Footer Card -->
+      <div class="sidebar-footer">
+        <div class="node-card">
+          <div class="node-card-top">
+            <span class="node-name">Local Node</span>
+            <span id="sb-node-badge" class="pill pill-emerald">HEALTHY</span>
+          </div>
+          <div id="sb-node-meta" class="node-meta">Ledger #0 · Offline Airgap</div>
+          <div class="node-card-actions">
+            <span id="sb-operator" class="operator-tag">local-admin</span>
+            <button id="btn-logout" type="button" class="btn-link">Sign out</button>
+          </div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Workspace Area -->
+    <div class="workspace">
+      <!-- Top Command Bar -->
+      <header class="topbar">
+        <div class="topbar-left">
+          <h2 id="view-title">Overview</h2>
+          <span id="view-subtitle" class="topbar-sub">Real-time operational visibility and authority status</span>
+        </div>
+        <div class="topbar-right">
+          <div class="telemetry-pill" title="Real-time gRPC EventService telemetry via SSE">
+            <span id="sse-dot" class="dot dot-sapphire"></span>
+            <span id="sse-label">SSE CONNECTING</span>
+          </div>
+          <div id="hdr-ledger-pill" class="meta-pill">Ledger #0</div>
+          <button id="btn-theme" type="button" class="btn btn-ghost" title="Toggle Dark / Light theme">◐ Theme</button>
+          <button id="btn-refresh" type="button" class="btn btn-ghost" title="Refresh active view">↻ Sync</button>
+          <button id="btn-new-objective" type="button" class="btn btn-copper">+ New Objective</button>
+        </div>
+      </header>
+
+      <!-- Toast Notification Banner -->
+      <div id="toast" class="toast hidden" role="status"></div>
+
+      <!-- Dynamic Active View Canvas -->
+      <main id="main-stage" class="main-stage"></main>
+    </div>
+  </div>
+
+  <!-- Persistent New Objective Modal -->
+  <div id="modal-objective" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-obj-title">
+    <div class="modal-panel">
+      <div class="modal-header">
+        <div>
+          <span class="eyebrow">DELEGATE OPERATIONAL GOAL</span>
+          <h3 id="modal-obj-title">Create New Objective</h3>
+        </div>
+        <button type="button" class="btn-icon" data-close-modal="modal-objective" aria-label="Close">✕</button>
+      </div>
+      <form id="new-objective-form" class="modal-body">
+        <div class="form-grid-2">
+          <label class="field">
+            <span>Objective Title</span>
+            <input id="obj-title" type="text" placeholder="e.g. Audit Edge TLS Certificates" required>
+          </label>
+          <label class="field">
+            <span>Termination Policy</span>
+            <select id="obj-termination">
+              <option value="fail_fast">fail_fast (Stop on first node failure)</option>
+              <option value="best_effort">best_effort (Continue independent branches)</option>
+            </select>
+          </label>
+        </div>
+        <label class="field">
+          <span>Operational Goal</span>
+          <textarea id="obj-goal" rows="2" placeholder="Describe the verifiable outcome Vraxter must achieve..." required></textarea>
+        </label>
+        <div class="form-grid-2">
+          <label class="field">
+            <span>Execution Mode</span>
+            <select id="obj-mode">
+              <option value="skill_dag">Deterministic Single-Skill DAG (Zero LLM)</option>
+              <option value="custom_dag">Custom Multi-Node DAG Spec JSON</option>
+              <option value="planner">Goal-Driven Planner (Requires Cognitive/Deterministic Planner)</option>
+            </select>
+          </label>
+          <label class="field" id="obj-skill-wrap">
+            <span>Target Verified Skill</span>
+            <select id="obj-skill-select"></select>
+          </label>
+        </div>
+        <label class="field" id="obj-input-wrap">
+          <span>Skill Input JSON / DAG Spec JSON</span>
+          <textarea id="obj-payload" rows="5" class="mono">{}</textarea>
+        </label>
+        <label class="field">
+          <span>Acceptance Criterion (Optional CEL / Description)</span>
+          <input id="obj-criterion" type="text" placeholder="e.g. All audited certificates valid > 30 days">
+        </label>
+        <div id="obj-modal-error" class="inline-error hidden"></div>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-ghost" data-close-modal="modal-objective">Cancel</button>
+          <button type="submit" class="btn btn-copper">Create &amp; Submit to Trust Kernel</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Slide-Over Detail Drawer (Skills, Approvals, Nodes, Evidence) -->
+  <div id="detail-drawer" class="drawer-backdrop hidden">
+    <div class="drawer-panel">
+      <div class="drawer-header">
+        <div>
+          <span id="drawer-eyebrow" class="eyebrow">INSPECTOR</span>
+          <h3 id="drawer-title">Detail</h3>
+        </div>
+        <button id="btn-close-drawer" type="button" class="btn-icon" aria-label="Close drawer">✕</button>
+      </div>
+      <div id="drawer-body" class="drawer-body"></div>
+    </div>
+  </div>
+
+  <script type="module" src="/assets/app.js"></script>
+</body>
+</html>
