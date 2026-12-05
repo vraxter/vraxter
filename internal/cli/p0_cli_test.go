@@ -22,6 +22,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -253,11 +254,28 @@ func TestVerifyReleaseOffline(t *testing.T) {
 	}
 }
 
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.buf.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.buf.String()
+}
+
 func TestRunDaemonCommandAndSeedSecrets(t *testing.T) {
 	homeDir, _ := initTestNode(t)
 	ctx, cancel := context.WithCancel(context.Background())
 
-	var out, errBuf bytes.Buffer
+	var out, errBuf syncBuffer
 	done := make(chan error, 1)
 	go func() {
 		done <- Execute(ctx, BuildInfo{Version: "v1.3.0"}, []string{
