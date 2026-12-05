@@ -25,6 +25,8 @@ const (
 	OfficialHubRootPubKeyHex = "4468ee791ec402d63c4b60fc81d1bb2683657c4c400004033cb08194617cf3cc"
 	// OfficialAuthorPubKeyHex is the pinned Ed25519 public key for official Vraxter-signed WASM skills.
 	OfficialAuthorPubKeyHex = "1cc37b18621f556761209a7ff7ba1f122774b15bffa1df7afbca7f285ab1186a"
+	// OfficialReleasePubKeyHex is the pinned Ed25519 public key for offline Vraxter release verification.
+	OfficialReleasePubKeyHex = "12d2347d6d87fd249395d99b9a099367330bcd57b1d0fa58ae2651dc2570e294"
 	// DefaultHubRegistryURL is the default HTTPS registry endpoint for Vraxter Hub.
 	DefaultHubRegistryURL = "https://hub.vraxter.io/registry"
 	// DefaultLocalOllamaURL is the default loopback Ollama endpoint.
@@ -42,6 +44,8 @@ type NodePaths struct {
 	ConfigPubPath string
 	SocketPath    string
 	SkillsDir     string
+	AOTCacheDir   string
+	HubStatePath  string
 }
 
 // ResolveNodePaths builds canonical paths under homeDir (defaulting to $VRAXTER_HOME or ~/.vraxter).
@@ -71,6 +75,8 @@ func ResolveNodePaths(homeOverride string) (NodePaths, error) {
 		ConfigPubPath: filepath.Join(absHome, "config_admin.pub"),
 		SocketPath:    filepath.Join(absHome, "vraxterd.sock"),
 		SkillsDir:     filepath.Join(absHome, "skills"),
+		AOTCacheDir:   filepath.Join(absHome, "aot-cache"),
+		HubStatePath:  filepath.Join(absHome, "hub_state.json"),
 	}, nil
 }
 
@@ -186,10 +192,10 @@ func signAndVerifyConfigYAML(cfgPath, sigPath string, cfg config.VerticalConfig,
 	}
 	sigHex := hex.EncodeToString(ed25519.Sign(priv, yamlBytes))
 
-	if err := os.WriteFile(cfgPath, yamlBytes, 0o600); err != nil {
+	if err := atomicWriteFile(cfgPath, yamlBytes, 0o600); err != nil {
 		return fmt.Errorf("write config.yaml: %w", err)
 	}
-	if err := os.WriteFile(sigPath, []byte(sigHex+"\n"), 0o600); err != nil {
+	if err := atomicWriteFile(sigPath, []byte(sigHex+"\n"), 0o600); err != nil {
 		return fmt.Errorf("write config.yaml.sig: %w", err)
 	}
 

@@ -33,6 +33,10 @@ type daemonConfig struct {
 	auditKeyFile      string
 	configPubKey      string
 	skillsDir         string
+	aotCacheDir       string
+	profileFloor      string
+	kernelVersion     string
+	quickCheck        bool
 	seedSecrets       stringListFlag
 	udsPrincipal      string
 	udsRole           string
@@ -60,7 +64,7 @@ func (n *runningNode) Stop() error {
 	return nil
 }
 
-func runDaemon(ctx context.Context, paths NodePaths, args []string, stdout, stderr io.Writer) error {
+func runDaemon(ctx context.Context, info BuildInfo, paths NodePaths, args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("vraxter up", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 
@@ -71,6 +75,9 @@ func runDaemon(ctx context.Context, paths NodePaths, args []string, stdout, stde
 	fs.StringVar(&d.auditKeyFile, "audit-key-file", "", "Ed25519 audit signing key (defaults to <home>/audit.key if present)")
 	fs.StringVar(&d.configPubKey, "config-pubkey", "", "Ed25519 config public key (defaults to <home>/config_admin.pub if present)")
 	fs.StringVar(&d.skillsDir, "skills-dir", "", "signed WASM skills directory (defaults to <home>/skills)")
+	fs.StringVar(&d.aotCacheDir, "aot-cache-dir", "", "authenticated Wazero AOT cache dir (defaults to <home>/aot-cache; 'none' disables)")
+	fs.StringVar(&d.profileFloor, "profile", strings.TrimSpace(os.Getenv("VRAXTER_PROFILE")), "minimum operational governance profile floor (dev|single_operator|production)")
+	fs.BoolVar(&d.quickCheck, "quick-check", true, "run SQLite PRAGMA quick_check on startup")
 	fs.Var(&d.seedSecrets, "seed-secret", "repeatable tenant/vertical/key=value secret seeded into encrypted SecretStore")
 	fs.StringVar(&d.udsPrincipal, "uds-principal", "local-admin", "RBAC principal ID mapped to local UDS owner")
 	fs.StringVar(&d.udsRole, "uds-role", string(kernel.RoleSecurityAdmin), "RBAC role mapped to local UDS owner (viewer|operator|security_admin)")
@@ -78,6 +85,9 @@ func runDaemon(ctx context.Context, paths NodePaths, args []string, stdout, stde
 
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if strings.TrimSpace(info.Version) != "" {
+		d.kernelVersion = "vraxter/" + info.Version
 	}
 	applyDaemonPathDefaults(&d, paths)
 
@@ -90,9 +100,11 @@ func runDaemon(ctx context.Context, paths NodePaths, args []string, stdout, stde
 		"home":                 paths.HomeDir,
 		"tenant_id":            node.cfg.TenantID,
 		"vertical_id":          node.cfg.VerticalID,
+		"operational_profile":  node.cfg.Governance.Profile.Effective(),
 		"airgap_mode":          node.cfg.Security.AirgapMode,
 		"max_parallel_actions": node.cfg.OODA.MaxParallelActions,
 		"skills_loaded":        node.skills,
+		"aot_cache_dir":        d.aotCacheDir,
 		"uds_path":             node.udsPath,
 		"mtls_addr":            node.mtlsAddr,
 	}
@@ -122,6 +134,11 @@ func applyDaemonPathDefaults(d *daemonConfig, paths NodePaths) {
 	if strings.TrimSpace(d.skillsDir) == "" {
 		d.skillsDir = paths.SkillsDir
 	}
+	if strings.TrimSpace(d.aotCacheDir) == "" {
+		d.aotCacheDir = paths.AOTCacheDir
+	} else if strings.EqualFold(strings.TrimSpace(d.aotCacheDir), "none") {
+		d.aotCacheDir = ""
+	}
 	if strings.TrimSpace(d.udsPrincipal) == "" {
 		d.udsPrincipal = "local-admin"
 	}
@@ -143,9 +160,19 @@ func startNodeDaemon(ctx context.Context, d daemonConfig) (*runningNode, error) 
 	opts := []runtime.Option{
 		runtime.WithConfigFile(d.configPath),
 		runtime.WithMasterKey(masterKey),
+		runtime.WithSQLiteQuickCheck(d.quickCheck),
 	}
 	if strings.TrimSpace(d.storageDir) != "" {
 		opts = append(opts, runtime.WithStorageDir(d.storageDir))
+	}
+	if strings.TrimSpace(d.aotCacheDir) != "" {
+		opts = append(opts, runtime.WithAOTCacheDir(d.aotCacheDir))
+	}
+	if strings.TrimSpace(d.profileFloor) != "" {
+		opts = append(opts, runtime.WithServiceProfileFloor(config.OperationalProfile(strings.TrimSpace(d.profileFloor))))
+	}
+	if strings.TrimSpace(d.kernelVersion) != "" {
+		opts = append(opts, runtime.WithKernelVersion(strings.TrimSpace(d.kernelVersion)))
 	}
 
 	var auditKey []byte

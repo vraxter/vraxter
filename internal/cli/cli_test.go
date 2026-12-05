@@ -114,12 +114,22 @@ func TestEndToEndInitDaemonAndOpsCLI(t *testing.T) {
 
 	// 4. Exercise every ops command over UDS against the live Trust Kernel!
 	healthOut := runCLI("health")
-	if !strings.Contains(healthOut, `"running": true`) || !strings.Contains(healthOut, `"audit_valid": true`) {
+	var healthParsed struct {
+		Status struct {
+			Running    bool `json:"running"`
+			AuditValid bool `json:"audit_valid"`
+		} `json:"status"`
+	}
+	if err := json.Unmarshal([]byte(healthOut), &healthParsed); err != nil || !healthParsed.Status.Running || !healthParsed.Status.AuditValid {
 		t.Fatalf("unexpected health output:\n%s", healthOut)
 	}
 
 	auditOut := runCLI("audit", "verify")
-	if !strings.Contains(auditOut, `"valid": true`) || !strings.Contains(auditOut, `"dual_sink_consistent": true`) {
+	var auditParsed struct {
+		Valid              bool `json:"valid"`
+		DualSinkConsistent bool `json:"dual_sink_consistent"`
+	}
+	if err := json.Unmarshal([]byte(auditOut), &auditParsed); err != nil || !auditParsed.Valid || !auditParsed.DualSinkConsistent {
 		t.Fatalf("unexpected audit verify output:\n%s", auditOut)
 	}
 

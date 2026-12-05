@@ -3,7 +3,7 @@ module github.com/vraxter/vraxter
 go 1.26.3
 
 require (
-	github.com/vraxter/core v1.2.1
+	github.com/vraxter/core v1.3.1
 	github.com/vraxter/hub/client v1.0.0
 	github.com/vraxter/ui v1.2.0
 	go.yaml.in/yaml/v3 v3.0.6

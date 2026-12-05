@@ -41,7 +41,7 @@ func runSkill(ctx context.Context, g GlobalOptions, paths NodePaths, args []stri
 	}
 }
 
-func buildHubClient(registryURL, hubPubSpec, authorPubSpec string) (*hubclient.Client, error) {
+func buildHubClient(registryURL, hubPubSpec, authorPubSpec string, lastSeenSeq uint64) (*hubclient.Client, error) {
 	if strings.TrimSpace(registryURL) == "" {
 		if env := strings.TrimSpace(os.Getenv("VRAXTER_HUB_URL")); env != "" {
 			registryURL = env
@@ -71,6 +71,7 @@ func buildHubClient(registryURL, hubPubSpec, authorPubSpec string) (*hubclient.C
 		RegistryURL:      registryURL,
 		PinnedHubKeys:    []ed25519.PublicKey{hubKey},
 		PinnedAuthorKeys: authorKeys,
+		LastSeenSequence: lastSeenSeq,
 	})
 }
 
@@ -91,7 +92,7 @@ func runSkillSearch(ctx context.Context, args []string, stdout, stderr io.Writer
 	if query == "" && fs.NArg() > 0 {
 		query = strings.Join(fs.Args(), " ")
 	}
-	cli, err := buildHubClient(registry, hubPub, authorPub)
+	cli, err := buildHubClient(registry, hubPub, authorPub, 0)
 	if err != nil {
 		return err
 	}
@@ -134,7 +135,8 @@ func runSkillInstall(ctx context.Context, g GlobalOptions, paths NodePaths, args
 	}
 	name, version := parseSkillSpec(fs.Arg(0))
 
-	cli, err := buildHubClient(registry, hubPub, authorPub)
+	lastSeq := loadHubLastSeenSequence(paths.HubStatePath)
+	cli, err := buildHubClient(registry, hubPub, authorPub, lastSeq)
 	if err != nil {
 		return err
 	}
@@ -142,6 +144,9 @@ func runSkillInstall(ctx context.Context, g GlobalOptions, paths NodePaths, args
 	res, err := cli.InstallFromHub(ctx, name, version, installedVer, skillsDir)
 	if err != nil {
 		return err
+	}
+	if newSeq := cli.LastSeenSequence(); newSeq > lastSeq {
+		_ = saveHubLastSeenSequence(paths.HubStatePath, newSeq)
 	}
 
 	policyUpdated := false

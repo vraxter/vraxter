@@ -11,41 +11,54 @@ permissions:
 
 jobs:
   test:
-    name: Build & Test (${{ matrix.os }})
+    name: Build, Vet, Test & Coverage (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    env:
-      CGO_ENABLED: "0"
-      GOPRIVATE: "github.com/vraxter/*"
     steps:
       - uses: actions/checkout@v4
-
-      - name: Configure private module auth for github.com/vraxter/*
-        shell: bash
-        env:
-          ORG_TOKEN: ${{ secrets.VRAXTER_ORG_TOKEN }}
-          CORE_TOKEN: ${{ secrets.VRAXTER_CORE_TOKEN }}
-        run: |
-          TOKEN="${ORG_TOKEN:-${CORE_TOKEN:-}}"
-          if [ -n "$TOKEN" ]; then
-            git config --global url."https://x-access-token:${TOKEN}@github.com/vraxter/".insteadOf "https://github.com/vraxter/"
-          fi
 
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
           cache: true
 
-      - name: Vet and Test
+      - name: Vet and Test (Linux with -race & >=80% CLI coverage)
+        if: runner.os == 'Linux'
         shell: bash
         run: |
+          set -euo pipefail
+          go vet ./...
+          go test -race -coverprofile=coverage.out -count=1 ./internal/cli
+          go tool cover -func=coverage.out | tail -n 1
+          total=$(go tool cover -func=coverage.out | awk '/^total:/ {gsub("%","",$3); print $3}')
+          awk -v cov="$total" 'BEGIN { if (cov + 0 < 80.0) { printf("ERROR: CLI coverage %.1f%% < 80.0%%\n", cov); exit 1 } }'
+          rm -f coverage.out
+          go test -race -count=1 ./...
+
+      - name: Vulnerability Scan (govulncheck)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          go install golang.org/x/vuln/cmd/govulncheck@latest
+          govulncheck ./...
+
+      - name: Vet and Test (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          set -euo pipefail
           go vet ./...
           go test -count=1 -v ./...
 
-      - name: Build unified vraxter binary
+      - name: Build unified vraxter binary (CGO_ENABLED=0)
         shell: bash
+        env:
+          CGO_ENABLED: "0"
         run: |
           go build -trimpath -ldflags="-s -w" ./cmd/vraxter

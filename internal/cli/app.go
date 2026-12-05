@@ -65,12 +65,26 @@ func Execute(ctx context.Context, info BuildInfo, args []string, stdin io.Reader
 	case "init":
 		return runInit(ctx, paths, subArgs, stdin, stdout, stderr)
 	case "up", "daemon":
-		return runDaemon(ctx, paths, subArgs, stdout, stderr)
+		return runDaemon(ctx, info, paths, subArgs, stdout, stderr)
 	case "tui":
 		return runTUI(ctx, g, paths, subArgs, stderr)
 	case "skill":
 		return runSkill(ctx, g, paths, subArgs, stdout, stderr)
-	case "health", "status", "config", "audit", "topo", "playbook", "session", "approval":
+	case "backup":
+		return runBackupCommand(ctx, info, paths, subArgs, stdout, stderr)
+	case "verify-release":
+		return runVerifyRelease(subArgs, stdout, stderr)
+	case "config":
+		if len(subArgs) > 0 && (subArgs[0] == "validate" || subArgs[0] == "sign") {
+			return runConfigLocal(paths, subArgs, stdout, stderr)
+		}
+		return runOpsCommand(ctx, cmd, g, paths, subArgs, stdout, stderr)
+	case "audit":
+		if len(subArgs) > 0 && (subArgs[0] == "orphans" || subArgs[0] == "reconcile") {
+			return runAuditLocalOrphans(ctx, info, g, paths, subArgs, stdout, stderr)
+		}
+		return runOpsCommand(ctx, cmd, g, paths, subArgs, stdout, stderr)
+	case "health", "status", "topo", "playbook", "session", "approval":
 		return runOpsCommand(ctx, cmd, g, paths, subArgs, stdout, stderr)
 	default:
 		return fmt.Errorf("unknown command %q (run 'vraxter help' for available commands)", cmd)
@@ -92,12 +106,14 @@ Core Commands:
 
 Operations Commands:
   status, health  Check Trust Kernel health, Airgap posture, AuditLedger, and Cognitive Circuit
-  audit           Verify Ed25519 dual-sink audit chain or query forensic entries (verify|query)
+  audit           Verify Ed25519 chain, query entries, or reconcile orphans (verify|query|orphans|reconcile)
+  backup          Create quiesced signed backups or restore with generation bump (create|restore)
+  verify-release  Verify SHA256SUMS.txt + Ed25519 release signature offline (air-gap safe)
   topo            Query Blast Radius or upsert TopologyStore snapshots (blast|get|upsert)
   playbook        Search offline FTS5 runbooks or promote sessions (search|save|promote)
   session         Manage encrypted sessions & converse via CLI (list|create|get|ask)
   approval        Inspect and resolve pending HITL approval tickets (list|approve|reject)
-  config          Inspect active sanitized runtime configuration (get)
+  config          Inspect, validate, or Ed25519-sign configuration (get|validate|sign)
   version         Print build version and platform info
 
 Global Flags:
