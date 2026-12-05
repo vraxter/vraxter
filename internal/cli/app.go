@@ -102,6 +102,10 @@ func Execute(ctx context.Context, info BuildInfo, args []string, stdin io.Reader
 		return runDiagCommand(paths, info, subArgs, stdout, stderr)
 	case "web":
 		return runWebCommand(ctx, g, paths, subArgs, stdout, stderr)
+	case "delegate":
+		return runDelegateCommand(subArgs, stdout, stderr)
+	case "iam":
+		return runIAMCommand(subArgs, stdout, stderr)
 	case "audit":
 		if len(subArgs) > 0 && (subArgs[0] == "orphans" || subArgs[0] == "reconcile") {
 			return runAuditLocalOrphans(ctx, info, g, paths, subArgs, stdout, stderr)
@@ -152,6 +156,8 @@ Operations Commands:
   doctor          Run local node security, config, key, and daemon diagnostics
   diag            Export sanitized zero-secret diagnostic bundle (bundle)
   web             Start the strictly gRPC-only Admin Web Console BFF
+  delegate        Issue & verify attenuated cross-node delegations (issue|verify)
+  iam             Generate emergency break-glass credentials during IdP outage (break-glass)
   version         Print build version and platform info
 
 Global Flags:
