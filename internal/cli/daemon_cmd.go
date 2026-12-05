@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"strings"
 	"time"
@@ -41,18 +42,26 @@ type daemonConfig struct {
 	udsPrincipal      string
 	udsRole           string
 	udsAllowedTenants string
+	obsListen         string
 }
 
 type runningNode struct {
 	kernel   *runtime.Kernel
 	grpcSrv  *runtime.GRPCServer
+	obsSrv   *http.Server
 	cfg      config.VerticalConfig
 	skills   int
 	udsPath  string
 	mtlsAddr string
+	obsAddr  string
 }
 
 func (n *runningNode) Stop() error {
+	if n.obsSrv != nil {
+		shCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		_ = n.obsSrv.Shutdown(shCtx)
+		cancel()
+	}
 	if n.grpcSrv != nil {
 		n.grpcSrv.Stop()
 	}
@@ -80,8 +89,9 @@ func runDaemon(ctx context.Context, info BuildInfo, paths NodePaths, args []stri
 	fs.BoolVar(&d.quickCheck, "quick-check", true, "run SQLite PRAGMA quick_check on startup")
 	fs.Var(&d.seedSecrets, "seed-secret", "repeatable tenant/vertical/key=value secret seeded into encrypted SecretStore")
 	fs.StringVar(&d.udsPrincipal, "uds-principal", "local-admin", "RBAC principal ID mapped to local UDS owner")
-	fs.StringVar(&d.udsRole, "uds-role", string(kernel.RoleSecurityAdmin), "RBAC role mapped to local UDS owner (viewer|operator|security_admin)")
+	fs.StringVar(&d.udsRole, "uds-role", string(kernel.RoleSecurityAdmin), "RBAC role mapped to local UDS owner (viewer|operator|identity_admin|policy_admin|crypto_admin|security_admin)")
 	fs.StringVar(&d.udsAllowedTenants, "uds-allowed-tenants", "", "optional comma-separated tenant allowlist for UDS peer")
+	fs.StringVar(&d.obsListen, "obs-listen", "", "optional HTTP address exposing minimal /healthz, /readyz, and low-cardinality /metrics (e.g. 127.0.0.1:9090)")
 
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -107,6 +117,7 @@ func runDaemon(ctx context.Context, info BuildInfo, paths NodePaths, args []stri
 		"aot_cache_dir":        d.aotCacheDir,
 		"uds_path":             node.udsPath,
 		"mtls_addr":            node.mtlsAddr,
+		"obs_addr":             node.obsAddr,
 	}
 	_ = printAnyJSON(stdout, ready)
 
@@ -243,6 +254,16 @@ func startNodeDaemon(ctx context.Context, d daemonConfig) (*runningNode, error) 
 		node.grpcSrv = srv
 		node.udsPath = srv.UDSPath()
 		node.mtlsAddr = srv.MTLSAddr()
+	}
+	if strings.TrimSpace(d.obsListen) != "" {
+		obsSrv := &http.Server{
+			Addr:              strings.TrimSpace(d.obsListen),
+			Handler:           k.NewObservabilityHandler(),
+			ReadHeaderTimeout: 5 * time.Second,
+		}
+		go func() { _ = obsSrv.ListenAndServe() }()
+		node.obsSrv = obsSrv
+		node.obsAddr = obsSrv.Addr
 	}
 	return node, nil
 }

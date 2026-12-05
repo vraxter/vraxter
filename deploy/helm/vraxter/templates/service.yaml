@@ -1,0 +1,15 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}-vraxter
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: vraxter
+  ports:
+    - name: mtls
+      port: {{ .Values.mtlsPort }}
+      targetPort: mtls
+    - name: obs
+      port: {{ .Values.observabilityPort }}
+      targetPort: obs

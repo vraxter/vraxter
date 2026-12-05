@@ -84,13 +84,35 @@ func Execute(ctx context.Context, info BuildInfo, args []string, stdin io.Reader
 		if len(subArgs) > 0 && (subArgs[0] == "validate" || subArgs[0] == "sign") {
 			return runConfigLocal(paths, subArgs, stdout, stderr)
 		}
+		if len(subArgs) > 0 && (subArgs[0] == "history" || subArgs[0] == "diff" || subArgs[0] == "rollback" || subArgs[0] == "prepare" || subArgs[0] == "sign-proposal" || subArgs[0] == "apply-proposal") {
+			return runConfigP2Command(ctx, g, paths, subArgs, stdout, stderr)
+		}
 		return runOpsCommand(ctx, cmd, g, paths, subArgs, stdout, stderr)
+	case "admin":
+		return runAdminCommand(ctx, g, paths, subArgs, stdout, stderr)
+	case "vertical":
+		return runVerticalCommand(paths, subArgs, stdout, stderr)
+	case "mirror":
+		return runMirrorCommand(subArgs, stdout, stderr)
+	case "license":
+		return runLicenseCommand(subArgs, stdout, stderr)
+	case "doctor":
+		return runDoctorCommand(paths, stdout)
+	case "diag":
+		return runDiagCommand(paths, info, subArgs, stdout, stderr)
+	case "web":
+		return runWebCommand(ctx, g, paths, subArgs, stdout, stderr)
 	case "audit":
 		if len(subArgs) > 0 && (subArgs[0] == "orphans" || subArgs[0] == "reconcile") {
 			return runAuditLocalOrphans(ctx, info, g, paths, subArgs, stdout, stderr)
 		}
 		return runOpsCommand(ctx, cmd, g, paths, subArgs, stdout, stderr)
-	case "health", "status", "topo", "playbook", "session", "approval":
+	case "approval":
+		if len(subArgs) > 0 && subArgs[0] == "sign" {
+			return runApprovalSignLocal(subArgs[1:], stdout, stderr)
+		}
+		return runOpsCommand(ctx, cmd, g, paths, subArgs, stdout, stderr)
+	case "health", "status", "topo", "playbook", "session":
 		return runOpsCommand(ctx, cmd, g, paths, subArgs, stdout, stderr)
 	default:
 		return fmt.Errorf("unknown command %q (run 'vraxter help' for available commands)", cmd)
@@ -121,8 +143,15 @@ Operations Commands:
   topo            Query Blast Radius or upsert TopologyStore snapshots (blast|get|upsert)
   playbook        Search offline FTS5 runbooks or promote sessions (search|save|promote)
   session         Manage encrypted sessions & converse via CLI (list|create|get|ask)
-  approval        Inspect and resolve pending HITL approval tickets (list|approve|reject)
-  config          Inspect, validate, or Ed25519-sign configuration (get|validate|sign)
+  approval        Inspect, sign, and resolve HITL approval tickets (list|sign|approve|reject)
+  config          Manage versioned & offline-signed config (get|validate|sign|history|diff|rollback|prepare|sign-proposal|apply-proposal)
+  admin           Revoke principals/certs/keys/sessions & list revocations (revoke|revocations)
+  vertical        Pack, verify, and install signed .vxvert verticals (pack|verify|install)
+  mirror          Sync & verify air-gapped local artifact mirrors (sync|verify)
+  license         Sign, inspect, and verify offline commercial licenses (sign|inspect|verify)
+  doctor          Run local node security, config, key, and daemon diagnostics
+  diag            Export sanitized zero-secret diagnostic bundle (bundle)
+  web             Start the strictly gRPC-only Admin Web Console BFF
   version         Print build version and platform info
 
 Global Flags:

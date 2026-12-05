@@ -298,18 +298,27 @@ func runApprovalOps(ctx context.Context, conn *grpc.ClientConn, g GlobalOptions,
 	case "approve", "reject":
 		fs := flag.NewFlagSet("vraxter approval "+sub, flag.ContinueOnError)
 		fs.SetOutput(stderr)
-		var nonce, reason string
+		var nonce, reason, signedFile string
 		fs.StringVar(&nonce, "nonce", "", "cryptographic approval nonce")
 		fs.StringVar(&reason, "reason", "resolved via vraxter CLI", "audit reason")
+		fs.StringVar(&signedFile, "signed-approval", "", "optional personal Ed25519 SignedApprovalObject JSON path")
 		if err := fs.Parse(rest); err != nil {
 			return err
 		}
 		if fs.NArg() == 0 || strings.TrimSpace(nonce) == "" {
-			return fmt.Errorf("usage: vraxter approval %s --nonce NONCE [--reason R] <approval-id>", sub)
+			return fmt.Errorf("usage: vraxter approval %s --nonce NONCE [--reason R] [--signed-approval FILE] <approval-id>", sub)
+		}
+		var signedRaw []byte
+		if strings.TrimSpace(signedFile) != "" {
+			var rErr error
+			signedRaw, rErr = os.ReadFile(signedFile)
+			if rErr != nil {
+				return fmt.Errorf("read signed approval: %w", rErr)
+			}
 		}
 		resp, err := cli.ResolveApproval(ctx, &vraxterv1.ResolveApprovalRequest{
 			TenantId: g.Tenant, VerticalId: g.Vertical, ApprovalId: fs.Arg(0),
-			Nonce: nonce, Decision: sub, Reason: reason,
+			Nonce: nonce, Decision: sub, Reason: reason, SignedApprovalJson: signedRaw,
 		})
 		return printProtoJSON(stdout, resp, err)
 	default:

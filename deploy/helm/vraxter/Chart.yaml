@@ -1,0 +1,6 @@
+apiVersion: v2
+name: vraxter
+description: Vraxter Sovereign Execution Trust Kernel (production hardened)
+type: application
+version: 1.5.0
+appVersion: "1.5.0"

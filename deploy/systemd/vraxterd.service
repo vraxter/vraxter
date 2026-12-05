@@ -1,0 +1,35 @@
+[Unit]
+Description=Vraxter Sovereign Execution Trust Kernel
+Documentation=https://github.com/vraxter/vraxter/tree/main/docs/runbooks
+After=network-online.target local-fs.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=vraxter
+Group=vraxter
+Environment=VRAXTER_HOME=/var/lib/vraxter
+Environment=VRAXTER_PROFILE=production
+ExecStart=/usr/local/bin/vraxter --home /var/lib/vraxter up --profile production --obs-listen 127.0.0.1:9090
+Restart=on-failure
+RestartSec=5s
+LimitNOFILE=65536
+UMask=0077
+
+# Kernel & filesystem hardening
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=false
+ReadWritePaths=/var/lib/vraxter
+
+[Install]
+WantedBy=multi-user.target
