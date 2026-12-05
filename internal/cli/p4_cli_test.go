@@ -36,11 +36,11 @@ func TestP4CLI_DelegateChainAndIAMBreakGlass(t *testing.T) {
 	if out, err := run("delegate", "issue", "--from", "node-a", "--to", "node-b", "--principal", "alice", "--targets", "scan,write", "--max-depth", "1", "--key", keyA, "--out", hop1Path); err != nil || !strings.Contains(out, `"status": "issued"`) {
 		t.Fatalf("delegate issue hop1 failed: %v\n%s", err, out)
 	}
-	if out, err := run("delegate", "issue", "--from", "node-b", "--to", "node-c", "--principal", "alice", "--targets", "scan", "--read-only", "--max-depth", "1", "--parent", hop1Path, "--key", keyB, "--out", hop2Path); err != nil || !strings.Contains(out, `"depth": 1`) {
+	if out, err := run("delegate", "issue", "--from", "node-b", "--to", "node-c", "--principal", "alice", "--targets", "scan", "--read-only", "--max-depth", "1", "--ttl", "10m", "--parent", hop1Path, "--key", keyB, "--out", hop2Path); err != nil || !strings.Contains(out, `"depth": 1`) {
 		t.Fatalf("delegate issue hop2 failed: %v\n%s", err, out)
 	}
 	// Escalation attempt MUST fail closed!
-	if _, err := run("delegate", "issue", "--from", "node-b", "--to", "node-c", "--principal", "alice", "--targets", "scan,evil", "--max-depth", "1", "--parent", hop1Path, "--key", keyB, "--out", filepath.Join(dir, "bad.json")); err == nil {
+	if _, err := run("delegate", "issue", "--from", "node-b", "--to", "node-c", "--principal", "alice", "--targets", "scan,evil", "--max-depth", "1", "--ttl", "10m", "--parent", hop1Path, "--key", keyB, "--out", filepath.Join(dir, "bad.json")); err == nil {
 		t.Fatal("expected delegation escalation error")
 	}
 
