@@ -5,6 +5,7 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -15,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest, ubuntu-24.04-arm, macos-14]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -25,8 +26,8 @@ jobs:
           go-version: "1.26"
           cache: true
 
-      - name: Vet and Test (Linux with -race & >=80% CLI coverage)
-        if: runner.os == 'Linux'
+      - name: Vet and Test (Linux AMD64 with -race & >=80% CLI coverage)
+        if: matrix.os == 'ubuntu-latest'
         shell: bash
         run: |
           set -euo pipefail
@@ -39,20 +40,21 @@ jobs:
           go test -race -count=1 ./...
 
       - name: Vulnerability Scan (govulncheck)
-        if: runner.os == 'Linux'
+        if: matrix.os == 'ubuntu-latest'
         shell: bash
         run: |
           set -euo pipefail
           go install golang.org/x/vuln/cmd/govulncheck@latest
           govulncheck ./...
 
-      - name: Vet and Test (Windows)
-        if: runner.os == 'Windows'
+      - name: Vet and Test (Windows, Linux ARM64, macOS ARM64)
+        if: matrix.os != 'ubuntu-latest'
         shell: bash
         env:
           CGO_ENABLED: "0"
         run: |
           set -euo pipefail
+          go version
           go vet ./...
           go test -count=1 -v ./...
 
