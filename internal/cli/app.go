@@ -70,6 +70,12 @@ func Execute(ctx context.Context, info BuildInfo, args []string, stdin io.Reader
 		return runTUI(ctx, g, paths, subArgs, stderr)
 	case "skill":
 		return runSkill(ctx, g, paths, subArgs, stdout, stderr)
+	case "workflow":
+		return runWorkflowCommand(ctx, g, paths, subArgs, stdout, stderr)
+	case "objective":
+		return runObjectiveCommand(ctx, g, paths, subArgs, stdout, stderr)
+	case "evidence":
+		return runEvidenceCommand(ctx, g, paths, subArgs, stdout, stderr)
 	case "backup":
 		return runBackupCommand(ctx, info, paths, subArgs, stdout, stderr)
 	case "verify-release":
@@ -102,7 +108,10 @@ Core Commands:
   init            Bootstrap ~/.vraxter with Ed25519 keys, encrypted vault, and signed config.yaml
   up, daemon      Start the headless Trust Kernel gRPC daemon over UDS and/or mTLS 1.3
   tui             Launch the interactive TUI workstation explicitly
-  skill           Manage cryptographically verified WASM skills (search|install|list|inspect|load)
+  skill           Manage & run verified WASM skills (search|install|list|inspect|load|run)
+  workflow        Execute deterministic multi-step DAG workflows without LLM (run)
+  objective       Manage persistent Objectives & capabilities (create|get|list|resume|abort|capabilities)
+  evidence        Export or verify signed Evidence Bundles offline (export|verify)
 
 Operations Commands:
   status, health  Check Trust Kernel health, Airgap posture, AuditLedger, and Cognitive Circuit

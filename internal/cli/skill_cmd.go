@@ -23,7 +23,7 @@ import (
 
 func runSkill(ctx context.Context, g GlobalOptions, paths NodePaths, args []string, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("usage: vraxter skill <search | install | list | inspect | load>")
+		return errors.New("usage: vraxter skill <search | install | list | inspect | load | run>")
 	}
 	switch args[0] {
 	case "search":
@@ -36,8 +36,10 @@ func runSkill(ctx context.Context, g GlobalOptions, paths NodePaths, args []stri
 		return runSkillInspect(ctx, g, paths, args[1:], stdout)
 	case "load":
 		return runSkillLoad(ctx, g, paths, args[1:], stdout, stderr)
+	case "run":
+		return runSkillRun(ctx, g, paths, args[1:], stdout, stderr)
 	default:
-		return fmt.Errorf("unknown skill subcommand %q (expected: search, install, list, inspect, load)", args[0])
+		return fmt.Errorf("unknown skill subcommand %q (expected: search, install, list, inspect, load, run)", args[0])
 	}
 }
 
