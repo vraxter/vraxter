@@ -209,18 +209,25 @@ func startNodeDaemon(ctx context.Context, d daemonConfig) (*runningNode, error) 
 		opts = append(opts, runtime.WithSkillBundle(b))
 	}
 
+	var seededVals [][]byte
 	for _, rawSeed := range d.seedSecrets {
 		tenant, vertical, key, val, parseErr := parseSeedSecret(rawSeed)
 		if parseErr != nil {
+			for _, s := range seededVals {
+				zeroBytes(s)
+			}
 			return nil, parseErr
 		}
 		opts = append(opts, runtime.WithScopedInitialSecret(tenant, vertical, key, val))
-		zeroBytes(val)
+		seededVals = append(seededVals, val)
 	}
 
 	k, err := runtime.NewBuilder(opts...).Build(ctx)
 	zeroBytes(masterKey)
 	zeroBytes(auditKey)
+	for _, s := range seededVals {
+		zeroBytes(s)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("build trust kernel: %w", err)
 	}
