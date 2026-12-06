@@ -2,6 +2,7 @@ package cli
 
 import (
 	"crypto/ed25519"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -9,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -94,15 +96,16 @@ func runDelegateCommand(args []string, stdout, stderr io.Writer) error {
 	case "verify":
 		fs := flag.NewFlagSet("vraxter delegate verify", flag.ContinueOnError)
 		fs.SetOutput(stderr)
-		var chainPath, pubKeysCSV, recipient string
+		var chainPath, pubKeysCSV, recipient, revHome string
 		fs.StringVar(&chainPath, "chain", "", "JSON file containing a DelegationToken or []DelegationToken chain")
 		fs.StringVar(&pubKeysCSV, "pubkeys", "", "comma-separated node_id=ed25519_pubkey_hex pairs")
 		fs.StringVar(&recipient, "recipient", "", "expected final recipient node ID")
+		fs.StringVar(&revHome, "revocations-home", "", "optional Vraxter node home directory to check local SQLite revocations read-only")
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
 		}
 		if chainPath == "" || pubKeysCSV == "" {
-			return errors.New("usage: vraxter delegate verify --chain FILE.json --pubkeys nodeA=HEX[,nodeB=HEX] [--recipient NODE]")
+			return errors.New("usage: vraxter delegate verify --chain FILE.json --pubkeys nodeA=HEX[,nodeB=HEX] [--recipient NODE] [--revocations-home DIR]")
 		}
 		raw, err := os.ReadFile(chainPath)
 		if err != nil {
@@ -132,10 +135,20 @@ func runDelegateCommand(args []string, stdout, stderr io.Writer) error {
 		if err != nil {
 			return err
 		}
-		return printAnyJSON(stdout, map[string]any{
+		out := map[string]any{
 			"verified": true, "hops": len(chain), "delegation_id": leaf.DelegationID,
 			"recipient_node_id": leaf.RecipientNodeID, "read_only_only": leaf.Attenuation.ReadOnlyOnly,
-		})
+		}
+		if strings.TrimSpace(revHome) != "" {
+			if err := verifyChainAgainstLocalRevocations(revHome, chain); err != nil {
+				return err
+			}
+			out["revocation_check"] = "local_sqlite_verified"
+		} else {
+			out["revocation_check"] = "offline_stateless"
+			out["warning"] = "revocations were not checked offline; pass --revocations-home or verify online via daemon"
+		}
+		return printAnyJSON(stdout, out)
 	default:
 		return errors.New("usage: vraxter delegate <issue | verify>")
 	}
@@ -183,4 +196,45 @@ func runIAMCommand(args []string, stdout, stderr io.Writer) error {
 	return printAnyJSON(stdout, map[string]any{
 		"status": "signed_break_glass", "principal_id": ch.PrincipalID, "out": outPath,
 	})
+}
+
+func verifyChainAgainstLocalRevocations(homeDir string, chain []kernel.DelegationToken) error {
+	paths, err := ResolveNodePaths(homeDir)
+	if err != nil {
+		return err
+	}
+	dbPath := filepath.Join(paths.HomeDir, "data", "vraxter.db")
+	if _, err := os.Stat(dbPath); err != nil {
+		alt := filepath.Join(paths.HomeDir, "vraxter.db")
+		if _, err2 := os.Stat(alt); err2 == nil {
+			dbPath = alt
+		} else {
+			return fmt.Errorf("open revocations db at %s: %w", dbPath, err)
+		}
+	}
+	dsn := "file:" + filepath.ToSlash(dbPath) + "?mode=ro&_pragma=busy_timeout(5000)&_pragma=query_only(ON)"
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return fmt.Errorf("open read-only revocations db: %w", err)
+	}
+	defer db.Close()
+	for i, hop := range chain {
+		for _, chk := range []struct{ kind, subj string }{
+			{string(kernel.RevocationPublicKey), strings.ToLower(strings.TrimSpace(hop.IssuerPubKey))},
+			{string(kernel.RevocationPrincipal), strings.TrimSpace(hop.OriginPrincipal)},
+		} {
+			var count int
+			err := db.QueryRow(
+				`SELECT COUNT(*) FROM revocations WHERE tenant_id = ? AND vertical_id = ? AND kind = ? AND LOWER(subject) = LOWER(?)`,
+				kernel.NormalizeTenantID(hop.TenantID), strings.TrimSpace(hop.VerticalID), chk.kind, chk.subj,
+			).Scan(&count)
+			if err != nil {
+				return fmt.Errorf("check revocation hop %d (%s): %w", i, chk.kind, err)
+			}
+			if count > 0 {
+				return fmt.Errorf("delegation hop %d rejected: %s %q is revoked in %s", i, chk.kind, chk.subj, homeDir)
+			}
+		}
+	}
+	return nil
 }

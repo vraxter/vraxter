@@ -508,29 +508,89 @@ func sanitizeConfigLines(raw []byte) []byte {
 func runWebCommand(ctx context.Context, g GlobalOptions, paths NodePaths, args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("vraxter web", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	var listenAddr, token, hubURL, hubPub, authorPub string
-	var oidcIssuer, oidcClientID, oidcClaim, oidcJWKSFile, oidcJWKSURL string
+	var listenAddr, token, hubURL, hubPub, authorPub, webCfgPath, trustedAuditPub string
+	var oidcIssuer, oidcClientID, oidcClaim, oidcJWKSFile, oidcJWKSURL, oidcRedirectURI, oidcStateDB string
 	var sessionTTL time.Duration
-	var secureCookies, disableBootstrap bool
+	var secureCookies, disableBootstrap, requireEmailVerified bool
+	fs.StringVar(&webCfgPath, "web-config", "", "optional YAML configuration file for BFF & OIDC settings")
 	fs.StringVar(&listenAddr, "listen", "127.0.0.1:8088", "HTTP listen address for Admin Web BFF")
 	fs.StringVar(&token, "token", "", "optional bootstrap login token (auto-generated CSPRNG if empty)")
 	fs.DurationVar(&sessionTTL, "session-ttl", 15*time.Minute, "web session TTL")
 	fs.BoolVar(&secureCookies, "secure-cookies", false, "set Secure flag on session cookies (enable behind TLS proxy)")
+	fs.StringVar(&trustedAuditPub, "trusted-audit-pubkey", "", "pinned Ed25519 audit public key hex for evidence verification")
 	fs.StringVar(&hubURL, "hub-url", "", "Vraxter Hub registry URL (defaults to $VRAXTER_HUB_URL or official hub)")
 	fs.StringVar(&hubPub, "hub-pubkey", OfficialHubRootPubKeyHex, "pinned Vraxter Hub Ed25519 root public key hex")
 	fs.StringVar(&authorPub, "author-pubkey", OfficialAuthorPubKeyHex, "pinned skill author Ed25519 public key hex (or 'any')")
 	fs.StringVar(&oidcIssuer, "oidc-issuer", "", "Enterprise SSO OIDC expected issuer URL (iss claim)")
 	fs.StringVar(&oidcClientID, "oidc-client-id", "", "Enterprise SSO OIDC expected client ID (aud claim)")
+	fs.StringVar(&oidcRedirectURI, "oidc-redirect-uri", "", "OIDC Authorization Code + PKCE callback URL")
 	fs.StringVar(&oidcClaim, "oidc-claim", "email", "OIDC JWT claim mapped to Vraxter RBAC principal_id")
+	fs.BoolVar(&requireEmailVerified, "oidc-require-email-verified", false, "require email_verified=true when mapping by email claim")
 	fs.StringVar(&oidcJWKSFile, "oidc-jwks-file", "", "pinned JWKS JSON file for offline/airgap OIDC signature verification")
 	fs.StringVar(&oidcJWKSURL, "oidc-jwks-url", "", "live IdP JWKS endpoint URL for connected OIDC verification")
+	fs.StringVar(&oidcStateDB, "oidc-state-db", "", "persistent SQLite DB path for OIDC PKCE state & anti-replay tracking")
 	fs.BoolVar(&disableBootstrap, "disable-bootstrap-login", false, "disable bootstrap token login when Enterprise SSO OIDC is enabled")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	var authEndpoint, tokenEndpoint string
+	if strings.TrimSpace(webCfgPath) != "" {
+		fcfg, err := loadWebBFFConfigFile(webCfgPath)
+		if err != nil {
+			return err
+		}
+		if listenAddr == "127.0.0.1:8088" && strings.TrimSpace(fcfg.Listen) != "" {
+			listenAddr = strings.TrimSpace(fcfg.Listen)
+		}
+		if fcfg.SessionTTL != "" {
+			if d, err := time.ParseDuration(fcfg.SessionTTL); err == nil && d > 0 {
+				sessionTTL = d
+			}
+		}
+		if fcfg.SecureCookies {
+			secureCookies = true
+		}
+		if trustedAuditPub == "" {
+			trustedAuditPub = strings.TrimSpace(fcfg.TrustedAuditPubKey)
+		}
+		if oidcIssuer == "" { oidcIssuer = fcfg.OIDC.Issuer }
+		if oidcClientID == "" { oidcClientID = fcfg.OIDC.ClientID }
+		if oidcRedirectURI == "" { oidcRedirectURI = fcfg.OIDC.RedirectURI }
+		if oidcClaim == "email" && strings.TrimSpace(fcfg.OIDC.Claim) != "" { oidcClaim = fcfg.OIDC.Claim }
+		if fcfg.OIDC.RequireEmailVerified { requireEmailVerified = true }
+		if oidcJWKSFile == "" { oidcJWKSFile = fcfg.OIDC.JWKSFile }
+		if oidcJWKSURL == "" { oidcJWKSURL = fcfg.OIDC.JWKSURL }
+		if oidcStateDB == "" { oidcStateDB = fcfg.OIDC.StateDB }
+		if fcfg.OIDC.DisableBootstrapLogin { disableBootstrap = true }
+		authEndpoint = strings.TrimSpace(fcfg.OIDC.AuthorizationEndpoint)
+		tokenEndpoint = strings.TrimSpace(fcfg.OIDC.TokenEndpoint)
+	}
 	oidcCfg, err := buildWebOIDCConfig(oidcIssuer, oidcClientID, oidcClaim, oidcJWKSFile, oidcJWKSURL, disableBootstrap)
 	if err != nil {
 		return err
+	}
+	if oidcCfg.Enabled {
+		oidcCfg.RedirectURI = strings.TrimSpace(oidcRedirectURI)
+		oidcCfg.AuthorizationEndpoint = authEndpoint
+		oidcCfg.TokenEndpoint = tokenEndpoint
+		oidcCfg.RequireEmailVerified = requireEmailVerified
+		oidcCfg.ClientSecret = strings.TrimSpace(os.Getenv("VRAXTER_OIDC_CLIENT_SECRET"))
+		if strings.TrimSpace(oidcStateDB) == "" && strings.TrimSpace(paths.HomeDir) != "" {
+			oidcStateDB = filepath.Join(paths.HomeDir, "bff_state.db")
+		}
+		if strings.TrimSpace(oidcStateDB) != "" {
+			st, stErr := openSQLiteOIDCStateStore(oidcStateDB)
+			if stErr != nil {
+				return fmt.Errorf("open OIDC state store: %w", stErr)
+			}
+			defer st.Close()
+			oidcCfg.StateStore = st
+		}
+	}
+	if trustedAuditPub == "" && strings.TrimSpace(paths.HomeDir) != "" {
+		if pub, pErr := loadEd25519PublicKey(filepath.Join(paths.HomeDir, "keys", "audit.pub")); pErr == nil {
+			trustedAuditPub = hex.EncodeToString(pub)
+		}
 	}
 	if strings.TrimSpace(hubURL) == "" {
 		if env := strings.TrimSpace(os.Getenv("VRAXTER_HUB_URL")); env != "" {
@@ -546,16 +606,17 @@ func runWebCommand(ctx context.Context, g GlobalOptions, paths NodePaths, args [
 	defer conn.Close()
 
 	bff, err := web.NewBFF(conn, web.Config{
-		TenantID:           g.Tenant,
-		VerticalID:         g.Vertical,
-		BootstrapToken:     token,
-		SessionTTL:         sessionTTL,
-		SecureCookies:      secureCookies,
-		RPCTimeout:         g.Timeout,
-		HubRegistryURL:     hubURL,
-		HubRootPubKeyHex:   hubPub,
-		HubAuthorPubKeyHex: authorPub,
-		OIDC:               oidcCfg,
+		TenantID:              g.Tenant,
+		VerticalID:            g.Vertical,
+		BootstrapToken:        token,
+		SessionTTL:            sessionTTL,
+		SecureCookies:         secureCookies,
+		RPCTimeout:            g.Timeout,
+		HubRegistryURL:        hubURL,
+		HubRootPubKeyHex:      hubPub,
+		HubAuthorPubKeyHex:    authorPub,
+		TrustedAuditPubKeyHex: trustedAuditPub,
+		OIDC:                  oidcCfg,
 		VerifyEvidence: func(bundleJSON []byte, trustedPubKey []byte) error {
 			var bundle kernel.EvidenceBundle
 			if err := json.Unmarshal(bundleJSON, &bundle); err != nil {
@@ -593,16 +654,20 @@ func runWebCommand(ctx context.Context, g GlobalOptions, paths NodePaths, args [
 		}
 		close(errCh)
 	}()
-	_ = printAnyJSON(stdout, map[string]any{
+	bootstrapEnabled := !(oidcCfg.Enabled && oidcCfg.DisableBootstrap)
+	listenOut := map[string]any{
 		"status":            "listening",
 		"mode":              "grpc_only_bff",
 		"url":               "http://" + listenAddr,
-		"bootstrap_token":   bff.BootstrapToken(),
-		"bootstrap_enabled": !(oidcCfg.Enabled && oidcCfg.DisableBootstrap),
+		"bootstrap_enabled": bootstrapEnabled,
 		"oidc_enabled":      oidcCfg.Enabled,
 		"oidc_issuer":       oidcCfg.Issuer,
 		"session_ttl":       sessionTTL.String(),
-	})
+	}
+	if bootstrapEnabled {
+		listenOut["bootstrap_token"] = bff.BootstrapToken()
+	}
+	_ = printAnyJSON(stdout, listenOut)
 	select {
 	case <-ctx.Done():
 		shCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -622,6 +687,9 @@ func buildWebOIDCConfig(issuer, clientID, claim, jwksFile, jwksURL string, disab
 	enabled := issuer != "" || clientID != "" || jwksFile != "" || jwksURL != ""
 	if !enabled {
 		return web.OIDCConfig{}, nil
+	}
+	if issuer == "" || clientID == "" {
+		return web.OIDCConfig{}, errors.New("OIDC enabled requires both --oidc-issuer and --oidc-client-id (fail-closed)")
 	}
 	if jwksFile == "" && jwksURL == "" {
 		return web.OIDCConfig{}, errors.New("OIDC enabled but neither --oidc-jwks-file nor --oidc-jwks-url was provided")
