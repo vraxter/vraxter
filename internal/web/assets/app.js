@@ -418,6 +418,9 @@ function updateLLMPopupContext() {
       });
     });
   }
+  if (state.llmPopupOpen && state.llmPopupTurns.length === 0) {
+    renderLLMPopupFeed();
+  }
 }
 
 function renderLLMPopupFeed() {
