@@ -88,12 +88,12 @@ github.com/santhosh-tekuri/jsonschema/v6 v6.0.3 h1:1EYB5IzjZawrrnELUi78f9fPu57Hu
 github.com/santhosh-tekuri/jsonschema/v6 v6.0.3/go.mod h1:JXeL+ps8p7/KNMjDQk3TCwPpBy0wYklyWTfbkIzdIFU=
 github.com/tetratelabs/wazero v1.12.0 h1:DuWcpNu/FzgEXgGBDp8J1Spc+CWOvvtvVyjKlaZopYU=
 github.com/tetratelabs/wazero v1.12.0/go.mod h1:LvKtzl2RqO4gyF27BiXU+nKAjcV8f38U+kP/q2vgxh0=
-github.com/vraxter/core v1.7.2 h1:uLkJ4KYl1fByCkC5EsvvM/MOkxt/6VPvHtl538NTwg8=
-github.com/vraxter/core v1.7.2/go.mod h1:1GKf5yMbkIHFByODDg0Mqc+4IU9u2RVD2ICT2ci1YVI=
+github.com/vraxter/core v1.8.0 h1:GxjPKbWepI0ftTpi7mhgWCJ6xZncSy6IEUK2CM4uGv8=
+github.com/vraxter/core v1.8.0/go.mod h1:1GKf5yMbkIHFByODDg0Mqc+4IU9u2RVD2ICT2ci1YVI=
 github.com/vraxter/hub/client v1.0.0 h1:sv2UD+wbM7MuymKtkf6Z+JUBO0jgS/p1p7LSIih7qDQ=
 github.com/vraxter/hub/client v1.0.0/go.mod h1:En3TE4ZGFeXmMt5KwxoHulEkKuLppL84rD6YQCYb1go=
-github.com/vraxter/ui v1.5.0 h1:O2/UUIiNIX3Ial4caX83kkcnY5tbq4UCpoQnLpTKVbc=
-github.com/vraxter/ui v1.5.0/go.mod h1:LNxe9mJijw9uRScmqkU9iV+DaHl6ZAxSZ89aMnJPuT8=
+github.com/vraxter/ui v1.6.0 h1:RwKeQkcxEJe7nW4xOYGy1sHtdJPZS2Gp/3spuKpBVAE=
+github.com/vraxter/ui v1.6.0/go.mod h1:ZykhJ2BvZie/rx02r4k5lnGNphbKMxXgI7hqMMA8E3Y=
 github.com/xo/terminfo v1.0.0 h1:2ZpYzqWzyyytjk3TP6aJVDhkMAkc99/1xKQdA3TDTBY=
 github.com/xo/terminfo v1.0.0/go.mod h1:RbqR21r5mrJuqunuUZ/Dhy/avygyECGrLceyNeo4LiM=
 github.com/yuin/goldmark v1.7.1/go.mod h1:uzxRWxtg69N339t3louHJ7+O03ezfj6PlliRlaOzY1E=

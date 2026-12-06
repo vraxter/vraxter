@@ -509,8 +509,9 @@ func runWebCommand(ctx context.Context, g GlobalOptions, paths NodePaths, args [
 	fs := flag.NewFlagSet("vraxter web", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	var listenAddr, token, hubURL, hubPub, authorPub string
+	var oidcIssuer, oidcClientID, oidcClaim, oidcJWKSFile, oidcJWKSURL string
 	var sessionTTL time.Duration
-	var secureCookies bool
+	var secureCookies, disableBootstrap bool
 	fs.StringVar(&listenAddr, "listen", "127.0.0.1:8088", "HTTP listen address for Admin Web BFF")
 	fs.StringVar(&token, "token", "", "optional bootstrap login token (auto-generated CSPRNG if empty)")
 	fs.DurationVar(&sessionTTL, "session-ttl", 15*time.Minute, "web session TTL")
@@ -518,7 +519,17 @@ func runWebCommand(ctx context.Context, g GlobalOptions, paths NodePaths, args [
 	fs.StringVar(&hubURL, "hub-url", "", "Vraxter Hub registry URL (defaults to $VRAXTER_HUB_URL or official hub)")
 	fs.StringVar(&hubPub, "hub-pubkey", OfficialHubRootPubKeyHex, "pinned Vraxter Hub Ed25519 root public key hex")
 	fs.StringVar(&authorPub, "author-pubkey", OfficialAuthorPubKeyHex, "pinned skill author Ed25519 public key hex (or 'any')")
+	fs.StringVar(&oidcIssuer, "oidc-issuer", "", "Enterprise SSO OIDC expected issuer URL (iss claim)")
+	fs.StringVar(&oidcClientID, "oidc-client-id", "", "Enterprise SSO OIDC expected client ID (aud claim)")
+	fs.StringVar(&oidcClaim, "oidc-claim", "email", "OIDC JWT claim mapped to Vraxter RBAC principal_id")
+	fs.StringVar(&oidcJWKSFile, "oidc-jwks-file", "", "pinned JWKS JSON file for offline/airgap OIDC signature verification")
+	fs.StringVar(&oidcJWKSURL, "oidc-jwks-url", "", "live IdP JWKS endpoint URL for connected OIDC verification")
+	fs.BoolVar(&disableBootstrap, "disable-bootstrap-login", false, "disable bootstrap token login when Enterprise SSO OIDC is enabled")
 	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	oidcCfg, err := buildWebOIDCConfig(oidcIssuer, oidcClientID, oidcClaim, oidcJWKSFile, oidcJWKSURL, disableBootstrap)
+	if err != nil {
 		return err
 	}
 	if strings.TrimSpace(hubURL) == "" {
@@ -544,6 +555,7 @@ func runWebCommand(ctx context.Context, g GlobalOptions, paths NodePaths, args [
 		HubRegistryURL:     hubURL,
 		HubRootPubKeyHex:   hubPub,
 		HubAuthorPubKeyHex: authorPub,
+		OIDC:               oidcCfg,
 		VerifyEvidence: func(bundleJSON []byte, trustedPubKey []byte) error {
 			var bundle kernel.EvidenceBundle
 			if err := json.Unmarshal(bundleJSON, &bundle); err != nil {
@@ -582,11 +594,14 @@ func runWebCommand(ctx context.Context, g GlobalOptions, paths NodePaths, args [
 		close(errCh)
 	}()
 	_ = printAnyJSON(stdout, map[string]any{
-		"status":          "listening",
-		"mode":            "grpc_only_bff",
-		"url":             "http://" + listenAddr,
-		"bootstrap_token": bff.BootstrapToken(),
-		"session_ttl":     sessionTTL.String(),
+		"status":            "listening",
+		"mode":              "grpc_only_bff",
+		"url":               "http://" + listenAddr,
+		"bootstrap_token":   bff.BootstrapToken(),
+		"bootstrap_enabled": !(oidcCfg.Enabled && oidcCfg.DisableBootstrap),
+		"oidc_enabled":      oidcCfg.Enabled,
+		"oidc_issuer":       oidcCfg.Issuer,
+		"session_ttl":       sessionTTL.String(),
 	})
 	select {
 	case <-ctx.Done():
@@ -596,4 +611,36 @@ func runWebCommand(ctx context.Context, g GlobalOptions, paths NodePaths, args [
 	case lErr := <-errCh:
 		return lErr
 	}
+}
+
+func buildWebOIDCConfig(issuer, clientID, claim, jwksFile, jwksURL string, disableBootstrap bool) (web.OIDCConfig, error) {
+	issuer = strings.TrimSpace(issuer)
+	clientID = strings.TrimSpace(clientID)
+	claim = strings.TrimSpace(claim)
+	jwksFile = strings.TrimSpace(jwksFile)
+	jwksURL = strings.TrimSpace(jwksURL)
+	enabled := issuer != "" || clientID != "" || jwksFile != "" || jwksURL != ""
+	if !enabled {
+		return web.OIDCConfig{}, nil
+	}
+	if jwksFile == "" && jwksURL == "" {
+		return web.OIDCConfig{}, errors.New("OIDC enabled but neither --oidc-jwks-file nor --oidc-jwks-url was provided")
+	}
+	var pinned []byte
+	if jwksFile != "" {
+		raw, err := os.ReadFile(jwksFile)
+		if err != nil {
+			return web.OIDCConfig{}, fmt.Errorf("read --oidc-jwks-file: %w", err)
+		}
+		pinned = raw
+	}
+	return web.OIDCConfig{
+		Enabled:          true,
+		Issuer:           issuer,
+		ClientID:         clientID,
+		ClaimPrincipal:   claim,
+		JWKSURL:          jwksURL,
+		PinnedJWKSJSON:   pinned,
+		DisableBootstrap: disableBootstrap,
+	}, nil
 }

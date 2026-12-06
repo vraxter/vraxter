@@ -262,9 +262,20 @@ func startNodeDaemon(ctx context.Context, d daemonConfig) (*runningNode, error) 
 		node.mtlsAddr = srv.MTLSAddr()
 	}
 	if strings.TrimSpace(d.obsListen) != "" {
+		baseObs := k.NewObservabilityHandler()
+		obsMux := http.NewServeMux()
+		obsMux.HandleFunc("/metrics", func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodGet && r.Method != http.MethodHead {
+				http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+				return
+			}
+			w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+			_, _ = w.Write([]byte(k.RenderPrometheusMetrics(r.Context())))
+		})
+		obsMux.Handle("/", baseObs)
 		obsSrv := &http.Server{
 			Addr:              strings.TrimSpace(d.obsListen),
-			Handler:           k.NewObservabilityHandler(),
+			Handler:           obsMux,
 			ReadHeaderTimeout: 5 * time.Second,
 		}
 		go func() { _ = obsSrv.ListenAndServe() }()
