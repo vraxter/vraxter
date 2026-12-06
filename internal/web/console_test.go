@@ -37,7 +37,9 @@ func TestOperationsConsole_Assets_Tokens_SSE_AndAllNewEndpoints(t *testing.T) {
 		path string
 		want string
 	}{
-		{"/", "Vraxter Operations Console"},
+		{"/", "Sovereign Operations Console"},
+		{"/", "Ask Vraxter"},
+		{"/", "CONFIGURATION MODE"},
 		{"/assets/tokens.css", "--vx-copper: #C87D4B"},
 		{"/assets/tokens.css", "--vx-obsidian: #0B0D10"},
 		{"/assets/tokens.css", "--vx-sapphire-bright: #5B8FD9"},

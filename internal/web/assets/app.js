@@ -1,22 +1,25 @@
-// Vraxter Operations Console — Strictly gRPC-only BFF Client (Zero External CDNs)
+// Vraxter Operations Console — Strictly gRPC-only BFF Client (Zero External CDNs, Zero Inline Styles)
 // Security: All server data is escaped before DOM injection; all mutations carry X-CSRF-Token.
 
-const VIEW_META = {
-  overview:       { title: "Overview", subtitle: "Real-time operational posture, active objectives, pending authority, and ledger integrity" },
-  objectives:     { title: "Objectives", subtitle: "Persistent operational goals, acceptance criteria, versioned plans, and forensic evidence" },
-  workflows:      { title: "Workflows", subtitle: "Deterministic DAG execution graph, node provenance, retries, and outputs" },
-  intelligence:   { title: "Intelligence Workspace", subtitle: "Goal-oriented interaction routed through PlanGate and Trust Kernel — never bypassing policy" },
-  secops:         { title: "Security Operations", subtitle: "Vertical operations backed by verified skills, topology blast radius, and offline playbooks" },
-  infrastructure: { title: "Infrastructure", subtitle: "Local node cryptographic health, runtime subsystems, and interactive topology graph" },
-  capabilities:   { title: "Capabilities", subtitle: "CapabilityRegistry & verified WASM skills — installation separated from execution authority" },
-  evidence:       { title: "Evidence & Audit", subtitle: "Cryptographically signed EvidenceBundles (executive & technical) and Ed25519 Audit Ledger" },
-  governance:     { title: "Governance", subtitle: "Pending HITL approvals, persistent revocations, and separated RBAC authority" },
-  administration: { title: "Administration", subtitle: "Canonical config versions, semantic diffs, rollback, and offline-signed proposal application" },
+const OPS_VIEWS = new Set(["overview", "objectives", "workflows", "intelligence", "secops", "infrastructure", "evidence"]);
+const CFG_VIEWS = new Set(["administration", "governance", "capabilities"]);
+
+const VIEW_TITLES = {
+  overview:       "Overview",
+  objectives:     "Objectives",
+  workflows:      "Workflows",
+  intelligence:   "Intelligence",
+  secops:         "Security Ops",
+  infrastructure: "Infrastructure",
+  evidence:       "Evidence & Audit",
+  administration: "System Config",
+  governance:     "Governance & RBAC",
+  capabilities:   "Capabilities",
 };
 
 const state = {
   auth: null,
-  experience: "operations",
+  mode: "operations", // "operations" | "configuration" (strictly isolated)
   view: "overview",
   theme: localStorage.getItem("vx_theme") || "dark",
   sse: null,
@@ -40,6 +43,9 @@ const state = {
   revocations: [],
   configHistory: [],
   configDiffs: null,
+  adminTab: "versions",       // versions | proposal | runtime
+  govTab: "approvals",        // approvals | revocations | rbac
+  evidenceTab: "explorer",    // explorer | ledger
   sessions: [],
   activeSessionId: null,
   activeSession: null,
@@ -50,6 +56,11 @@ const state = {
   evidenceVerify: null,
   evidenceViewMode: "executive",
   auditKindFilter: "",
+  // Context-Aware LLM Popup state
+  llmPopupOpen: false,
+  llmPopupTurns: [],
+  llmPopupPendingPlan: null,
+  llmPopupSending: false,
 };
 
 // ---------- Helpers ----------
@@ -74,7 +85,7 @@ function fmtTime(iso) {
   if (!iso) return "—";
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return String(iso);
-  return d.toLocaleString(undefined, { hour12: false, month: "short", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  return d.toLocaleString(undefined, { hour12: false, month: "short", day: "2-digit", hour: "2-digit", minute: "2-digit" });
 }
 
 function prettyJSON(v) {
@@ -112,7 +123,7 @@ function showToast(msg, tone = "info") {
   el.classList.remove("hidden");
   $("toast-close").onclick = () => el.classList.add("hidden");
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => el.classList.add("hidden"), 6000);
+  toastTimer = setTimeout(() => el.classList.add("hidden"), 5000);
 }
 
 async function apiGet(path) {
@@ -152,10 +163,7 @@ function parseObjectivesResponse(resp) {
   if (!resp) return [];
   if (Array.isArray(resp)) return resp;
   if (resp.objectives_json) {
-    try {
-      const bin = atob(resp.objectives_json);
-      return JSON.parse(bin) || [];
-    } catch {
+    try { return JSON.parse(atob(resp.objectives_json)) || []; } catch {
       try { return JSON.parse(resp.objectives_json) || []; } catch { return []; }
     }
   }
@@ -166,6 +174,8 @@ function parseObjectivesResponse(resp) {
 function handleUnauthorized() {
   disconnectSSE();
   state.auth = null;
+  closeLLMPopup();
+  $("btn-llm-fab").classList.add("hidden");
   $("console-shell").classList.add("hidden");
   $("auth-gate").classList.remove("hidden");
 }
@@ -181,7 +191,7 @@ function connectSSE() {
   const dot = $("sse-dot");
   const lbl = $("sse-label");
   dot.className = "dot dot-amber";
-  lbl.textContent = "SSE CONNECTING";
+  lbl.textContent = "Syncing";
   try {
     const es = new EventSource("/api/events/stream");
     state.sse = es;
@@ -190,33 +200,30 @@ function connectSSE() {
         const d = JSON.parse(ev.data);
         state.sseConnected = !!d.connected;
         dot.className = d.connected ? "dot dot-emerald" : "dot dot-amber";
-        lbl.textContent = d.connected ? "LIVE TELEMETRY" : "STREAM DEGRADED";
+        lbl.textContent = d.connected ? "Live" : "Degraded";
       } catch {}
     });
     es.addEventListener("telemetry", (ev) => {
       try {
         const item = JSON.parse(ev.data);
         state.liveEvents.unshift(item);
-        if (state.liveEvents.length > 60) state.liveEvents.pop();
-        if (state.view === "overview" || state.view === "infrastructure") renderCurrentView();
+        if (state.liveEvents.length > 50) state.liveEvents.pop();
+        if (state.view === "overview") renderCurrentView();
       } catch {}
     });
     es.onerror = () => {
       state.sseConnected = false;
       dot.className = "dot dot-amber";
-      lbl.textContent = "RECONNECTING";
+      lbl.textContent = "Offline";
     };
   } catch {
     dot.className = "dot dot-muted";
-    lbl.textContent = "POLLING";
+    lbl.textContent = "Polling";
   }
 }
 
 function disconnectSSE() {
-  if (state.sse) {
-    state.sse.close();
-    state.sse = null;
-  }
+  if (state.sse) { state.sse.close(); state.sse = null; }
   state.sseConnected = false;
 }
 
@@ -247,6 +254,7 @@ async function syncCoreState() {
   if (results[9].status === "fulfilled") state.auditEntries = results[9].value?.entries || [];
 
   updateChrome();
+  updateLLMPopupContext();
 }
 
 function updateChrome() {
@@ -254,16 +262,12 @@ function updateChrome() {
   const av = state.auditVerify || {};
   const running = h.running !== false;
   $("sb-conn-dot").className = `dot ${running ? "dot-emerald" : "dot-crimson"}`;
-  $("sb-conn-text").textContent = running ? "Connected" : "Degraded";
+  $("sb-node-dot").className = `dot ${running && av.valid !== false ? "dot-emerald" : "dot-amber"}`;
   $("sb-scope").textContent = `${state.auth?.tenant_id || h.tenant_id || "default"} / ${state.auth?.vertical_id || h.vertical_id || "secops"}`;
   $("sb-operator").textContent = state.auth?.operator || "operator";
 
   const tip = av.last_seq || h.audit_entries || 0;
-  $("hdr-ledger-pill").textContent = `Ledger #${tip} · ${av.valid !== false ? "Ed25519 OK" : "VERIFY"}`;
-  const badge = $("sb-node-badge");
-  badge.className = `pill ${running && av.valid !== false ? "pill-emerald" : "pill-amber"}`;
-  badge.textContent = running ? "HEALTHY" : "CHECK";
-  $("sb-node-meta").textContent = `Ledger #${tip} · ${h.airgap_mode ? "Offline Airgap" : "Networked"}`;
+  $("sb-node-meta").textContent = `#${tip} · ${h.airgap_mode ? "Airgap" : "Hybrid"}`;
 
   $("badge-objectives").textContent = String(state.objectives.length);
   $("badge-capabilities").textContent = String(state.capabilities.length || state.skills.length);
@@ -272,15 +276,38 @@ function updateChrome() {
   appBadge.classList.toggle("hidden", state.approvals.length === 0);
 }
 
-// ---------- Navigation ----------
+// ---------- Strict Mode Isolation & Navigation ----------
+function setMode(mode) {
+  state.mode = mode === "configuration" ? "configuration" : "operations";
+  const isCfg = state.mode === "configuration";
+
+  document.querySelectorAll(".mode-btn").forEach((b) => b.classList.toggle("active", b.dataset.mode === state.mode));
+  $("nav-operations").classList.toggle("hidden", isCfg);
+  $("nav-configuration").classList.toggle("hidden", !isCfg);
+  $("btn-new-objective").classList.toggle("hidden", isCfg);
+  $("topbar-mode-tag").textContent = isCfg ? "CONFIGURATION" : "OPERATIONS";
+  $("btn-llm-expand").classList.toggle("hidden", isCfg);
+
+  if (isCfg && !CFG_VIEWS.has(state.view)) {
+    navigate("administration");
+  } else if (!isCfg && !OPS_VIEWS.has(state.view)) {
+    navigate("overview");
+  } else {
+    updateLLMPopupContext();
+  }
+}
+
 async function navigate(view) {
+  // Strictly enforce mode boundary: cannot navigate to Operations views while in Configuration mode (or vice versa)
+  if (state.mode === "configuration" && !CFG_VIEWS.has(view)) return;
+  if (state.mode === "operations" && !OPS_VIEWS.has(view)) return;
+
   state.view = view;
-  document.querySelectorAll(".nav-item").forEach((b) => {
+  document.querySelectorAll(".nav-item[data-view]").forEach((b) => {
     b.classList.toggle("active", b.dataset.view === view);
   });
-  const meta = VIEW_META[view] || VIEW_META.overview;
-  $("view-title").textContent = meta.title;
-  $("view-subtitle").textContent = meta.subtitle;
+  $("view-title").textContent = VIEW_TITLES[view] || "Overview";
+  updateLLMPopupContext();
 
   if (view === "intelligence" && state.sessions.length === 0) {
     try {
@@ -303,19 +330,6 @@ async function navigate(view) {
   renderCurrentView();
 }
 
-function setExperience(exp) {
-  state.experience = exp;
-  document.querySelectorAll(".exp-btn").forEach((b) => b.classList.toggle("active", b.dataset.exp === exp));
-  document.querySelectorAll(".nav-group").forEach((g) => {
-    g.classList.toggle("dimmed", g.dataset.group !== exp);
-  });
-  if (exp === "administration" && !["capabilities", "governance", "administration"].includes(state.view)) {
-    navigate("governance");
-  } else if (exp === "operations" && ["capabilities", "governance", "administration"].includes(state.view)) {
-    navigate("overview");
-  }
-}
-
 function renderCurrentView() {
   const stage = $("main-stage");
   switch (state.view) {
@@ -333,82 +347,242 @@ function renderCurrentView() {
   }
 }
 
-// ---------- 1. OVERVIEW ----------
+// ---------- Always-Available Context-Aware LLM Popup ----------
+function getActiveViewContext() {
+  const scope = `${state.auth?.tenant_id || "default"}/${state.auth?.vertical_id || "secops"}`;
+  const viewTitle = VIEW_TITLES[state.view] || state.view;
+  let detail = `${state.objectives.length} objectives, ${state.approvals.length} pending approvals`;
+  let label = viewTitle;
+  let chips = [
+    "Summarize current operational status",
+    "What actions need attention right now?",
+  ];
+
+  if (state.view === "objectives" && state.objectiveDetail?.objective) {
+    const o = state.objectiveDetail.objective;
+    label = `Objective › ${shortHash(o.title || o.objective_id, 24)}`;
+    detail = `Objective ${o.objective_id} (${o.status}, plan v${o.active_plan_version || 1}): ${o.goal || o.title}`;
+    chips = [
+      `Explain status of ${shortHash(o.objective_id, 12)}`,
+      "Suggest next remediation step",
+    ];
+  } else if (state.view === "workflows") {
+    label = state.selectedObjectiveId ? `Workflow › ${shortHash(state.selectedObjectiveId, 16)}` : "Workflows";
+    detail = `Viewing workflow DAGs (${state.objectives.length} total objectives)`;
+    chips = ["Inspect bottlenecks or failed nodes", "Explain DAG execution order"];
+  } else if (state.view === "administration") {
+    const latest = state.configHistory[0];
+    label = `System Config › v${latest?.version || 1}`;
+    detail = `Configuration mode · active canonical version v${latest?.version || 1} (${latest?.validation_status || "valid"}), ${state.configHistory.length} versions`;
+    chips = [
+      "Review security posture of active config",
+      "Explain how offline signed config proposals work",
+    ];
+  } else if (state.view === "governance") {
+    label = `Governance › ${state.approvals.length} pending`;
+    detail = `Governance mode · ${state.approvals.length} pending HITL approvals, ${state.revocations.length} active revocations`;
+    chips = ["Review pending HITL approvals", "Audit active RBAC roles and revocations"];
+  } else if (state.view === "capabilities") {
+    label = `Capabilities › ${state.skills.length} skills`;
+    detail = `Loaded WASM skills: ${state.skills.map((s) => s.name).join(", ") || "none"}`;
+    chips = ["Which capabilities are read-only vs mutating?", "Recommend a skill workflow"];
+  } else if (state.view === "evidence") {
+    const tip = state.auditVerify?.last_seq || 0;
+    label = state.evidenceBundle ? `Evidence › ${shortHash(state.evidenceBundle.bundle_id, 14)}` : `Audit Ledger › #${tip}`;
+    detail = `Audit chain tip #${tip}, valid=${state.auditVerify?.valid !== false}, dual_sink=${state.auditVerify?.dual_sink_consistent !== false}`;
+    chips = ["Explain the latest audit entries", "What does assurance level prove?"];
+  } else if (state.view === "infrastructure") {
+    label = "Infrastructure › Local Node";
+    detail = `Local node airgap=${!!state.health?.airgap_mode}, circuit=${state.health?.cognitive_circuit || "closed"}`;
+    chips = ["Assess local node health", "Explain blast radius query results"];
+  } else if (state.view === "secops") {
+    label = "Security Ops";
+    detail = `Vertical ${state.health?.vertical_id || "secops"}, ${state.playbooks.length} offline playbooks`;
+    chips = ["Check recent security policy events", "List applicable verified playbooks"];
+  }
+
+  return { label, scope, promptPrefix: `[UI Context: mode=${state.mode}, view=${viewTitle}, scope=${scope} — ${detail}]`, chips };
+}
+
+function updateLLMPopupContext() {
+  const ctx = getActiveViewContext();
+  const pill = $("llm-context-pill");
+  if (pill) pill.textContent = `Context: ${ctx.label}`;
+  const chipWrap = $("llm-popup-suggestions");
+  if (chipWrap) {
+    chipWrap.innerHTML = ctx.chips.map((c) => `<button type="button" class="llm-chip" data-llm-chip="${esc(c)}">${esc(c)}</button>`).join("");
+    chipWrap.querySelectorAll("[data-llm-chip]").forEach((b) => {
+      b.addEventListener("click", () => {
+        $("llm-popup-input").value = b.dataset.llmChip;
+        $("llm-popup-input").focus();
+      });
+    });
+  }
+}
+
+function renderLLMPopupFeed() {
+  const feed = $("llm-popup-feed");
+  if (!feed) return;
+  const ctx = getActiveViewContext();
+  if (state.llmPopupTurns.length === 0) {
+    feed.innerHTML = `
+      <div class="empty-state">
+        <strong>Contextual Trust Kernel Assistant</strong>
+        Prompts include active context (<code>${esc(ctx.label)}</code>) and always pass through PolicyGate &amp; PlanGate.
+      </div>
+    `;
+    return;
+  }
+  const turnsHTML = state.llmPopupTurns.map((t) => `
+    <div class="chat-turn ${t.role === "user" ? "user" : ""}">
+      <div class="chat-turn-hdr">
+        <span>${t.role === "user" ? "YOU" : "═(●)═ VRAXTER"}</span>
+        <span>${esc(t.ctxLabel || "")}</span>
+      </div>
+      <div class="chat-turn-body">${esc(t.text)}</div>
+    </div>
+  `).join("");
+
+  const plan = state.llmPopupPendingPlan;
+  const planHTML = plan ? `
+    <div class="approval-card">
+      <span class="eyebrow">PLANGATE PROPOSAL</span>
+      <div class="fs-sm my-xs">${esc(plan.summary || shortHash(plan.plan_id, 18))}</div>
+      <div class="row-gap mt-sm">
+        <button type="button" class="btn btn-sm btn-emerald" id="popup-approve-plan">Approve</button>
+        <button type="button" class="btn btn-sm btn-crimson" id="popup-reject-plan">Reject</button>
+      </div>
+    </div>
+  ` : "";
+
+  feed.innerHTML = turnsHTML + planHTML;
+  feed.scrollTop = feed.scrollHeight;
+
+  $("popup-approve-plan")?.addEventListener("click", () => resolvePopupPlan(true));
+  $("popup-reject-plan")?.addEventListener("click", () => resolvePopupPlan(false));
+}
+
+function openLLMPopup() {
+  state.llmPopupOpen = true;
+  updateLLMPopupContext();
+  renderLLMPopupFeed();
+  $("llm-popup").classList.remove("hidden");
+  $("llm-popup-input").focus();
+}
+
+function closeLLMPopup() {
+  state.llmPopupOpen = false;
+  $("llm-popup").classList.add("hidden");
+}
+
+async function sendLLMPopupPrompt(userText) {
+  if (!userText || state.llmPopupSending) return;
+  const ctx = getActiveViewContext();
+  state.llmPopupSending = true;
+  state.llmPopupTurns.push({ role: "user", text: userText, ctxLabel: ctx.label });
+  renderLLMPopupFeed();
+
+  try {
+    if (!state.activeSessionId) {
+      const created = await apiPost("/api/intelligence/sessions/create", { title: `Contextual: ${ctx.label}`.slice(0, 48) });
+      if (created?.session?.session_id) {
+        state.sessions.unshift(created.session);
+        state.activeSessionId = created.session.session_id;
+      }
+    }
+    const resp = await apiPost("/api/intelligence/converse", {
+      session_id: state.activeSessionId,
+      message: `${ctx.promptPrefix}\n\n${userText}`,
+      plan_mode: $("llm-popup-mode").value,
+    });
+    state.lastConverseResp = resp;
+    state.llmPopupPendingPlan = resp?.pending_plan || resp?.plan || null;
+    const reply = resp?.assistant_message || (state.llmPopupPendingPlan ? "ExecutionPlan generated — review and authorize below." : "Request processed by Trust Kernel.");
+    state.llmPopupTurns.push({ role: "assistant", text: reply, ctxLabel: "Trust Kernel" });
+    await syncCoreState();
+  } catch (err) {
+    state.llmPopupTurns.push({ role: "assistant", text: `Trust Kernel response: ${err.message}`, ctxLabel: "Notice" });
+  } finally {
+    state.llmPopupSending = false;
+    renderLLMPopupFeed();
+  }
+}
+
+async function resolvePopupPlan(approved) {
+  const plan = state.llmPopupPendingPlan;
+  if (!plan) return;
+  try {
+    const resp = await apiPost("/api/intelligence/resolve-plan", {
+      session_id: state.activeSessionId, plan_id: plan.plan_id, approved,
+    });
+    state.llmPopupPendingPlan = null;
+    state.llmPopupTurns.push({ role: "assistant", text: resp?.assistant_message || (approved ? "Plan approved & executed." : "Plan rejected."), ctxLabel: "PlanGate" });
+    await syncCoreState();
+    renderLLMPopupFeed();
+    renderCurrentView();
+  } catch (err) {
+    showToast(err.message, "error");
+  }
+}
+
+// ---------- 1. OVERVIEW (Decluttered, Quiet Executive Posture) ----------
 function renderOverview() {
   const h = state.health || {};
   const av = state.auditVerify || {};
-  const activeObjs = state.objectives.filter((o) => ["running", "planning", "paused_hitl", "reconciliation_required"].includes(String(o.status).toLowerCase()));
-  const completedObjs = state.objectives.filter((o) => String(o.status).toLowerCase() === "completed");
-  const failedObjs = state.objectives.filter((o) => ["failed", "aborted"].includes(String(o.status).toLowerCase()));
-  const latestCfg = state.configHistory[0];
+  const activeCount = state.objectives.filter((o) => ["running", "planning", "paused_hitl", "reconciliation_required"].includes(String(o.status).toLowerCase())).length;
+  const completedCount = state.objectives.filter((o) => String(o.status).toLowerCase() === "completed").length;
 
-  const recentActivity = [
-    ...state.liveEvents.slice(0, 8).map((ev) => ({
-      seq: "LIVE",
-      kind: ev.kind || "telemetry",
-      summary: ev.summary || JSON.stringify(ev.details || {}),
-      at: fmtTime(ev.timestamp),
-    })),
-    ...state.auditEntries.slice(0, 10).map((e) => ({
-      seq: `#${e.seq}`,
-      kind: e.kind,
-      summary: `${e.principal_id || "kernel"} — ${e.summary || ""}`,
-      at: fmtTime(e.timestamp),
-    })),
-  ].slice(0, 12);
+  const timeline = [
+    ...state.liveEvents.slice(0, 5).map((ev) => ({ seq: "LIVE", kind: ev.kind || "telemetry", summary: ev.event_id || "live event", at: fmtTime(ev.timestamp) })),
+    ...state.auditEntries.slice(0, 7).map((e) => ({ seq: `#${e.seq}`, kind: e.kind, summary: e.summary || e.principal_id || "", at: fmtTime(e.timestamp) })),
+  ].slice(0, 8);
 
   return `
-    <section class="kpi-grid-5">
-      <div class="kpi-card accent-emerald">
-        <span class="kpi-label">Platform Health</span>
-        <div class="kpi-value">${h.running !== false ? "OPERATIONAL" : "DEGRADED"}</div>
-        <span class="kpi-sub">${h.airgap_mode ? "Airgap: Strict Offline" : "Networked Mode"} · Circuit: ${esc(h.cognitive_circuit || "closed")}</span>
+    <section class="metric-ribbon">
+      <div class="metric-cell">
+        <span class="metric-label"><span class="dot ${h.running !== false ? "dot-emerald" : "dot-crimson"}"></span>System Health</span>
+        <div class="metric-value">${h.running !== false ? "Healthy" : "Degraded"}</div>
+        <span class="metric-sub">${h.airgap_mode ? "Offline Airgap" : "Networked"} · Circuit ${esc(h.cognitive_circuit || "closed")}</span>
       </div>
-      <div class="kpi-card accent-copper">
-        <span class="kpi-label">Objectives</span>
-        <div class="kpi-value">${state.objectives.length}</div>
-        <span class="kpi-sub">${activeObjs.length} active · ${completedObjs.length} completed · ${failedObjs.length} failed</span>
+      <div class="metric-cell">
+        <span class="metric-label"><span class="dot dot-sapphire"></span>Objectives</span>
+        <div class="metric-value">${state.objectives.length}</div>
+        <span class="metric-sub">${activeCount} active · ${completedCount} completed</span>
       </div>
-      <div class="kpi-card ${state.approvals.length > 0 ? "accent-amber" : "accent-sapphire"}">
-        <span class="kpi-label">Pending Approvals</span>
-        <div class="kpi-value">${state.approvals.length}</div>
-        <span class="kpi-sub">${state.approvals.length > 0 ? "Operator authority required" : "No blocked operations"}</span>
+      <div class="metric-cell">
+        <span class="metric-label"><span class="dot ${state.approvals.length > 0 ? "dot-amber" : "dot-muted"}"></span>Pending Authority</span>
+        <div class="metric-value">${state.approvals.length}</div>
+        <span class="metric-sub">${state.approvals.length > 0 ? "Awaiting operator decision" : "No blocked actions"}</span>
       </div>
-      <div class="kpi-card accent-sapphire">
-        <span class="kpi-label">Audit Ledger Integrity</span>
-        <div class="kpi-value">#${av.last_seq || h.audit_entries || 0}</div>
-        <span class="kpi-sub">${av.valid !== false ? "Ed25519 Verified" : "Attention Required"} · Dual-Sink ${av.dual_sink_consistent !== false ? "OK" : "Drift"}</span>
-      </div>
-      <div class="kpi-card">
-        <span class="kpi-label">Governance Posture</span>
-        <div class="kpi-value">v${latestCfg?.version || 1}</div>
-        <span class="kpi-sub">${state.capabilities.length || state.skills.length} capabilities · ${state.revocations.length} revocations</span>
+      <div class="metric-cell">
+        <span class="metric-label"><span class="dot ${av.valid !== false ? "dot-emerald" : "dot-crimson"}"></span>Audit Ledger</span>
+        <div class="metric-value">#${av.last_seq || h.audit_entries || 0}</div>
+        <span class="metric-sub">${av.valid !== false ? "Ed25519 Dual-Sink OK" : "Verification required"}</span>
       </div>
     </section>
 
     <div class="grid-2">
       <section class="panel">
         <div class="panel-header">
-          <h3>Active &amp; Recent Objectives</h3>
-          <button class="btn btn-sm btn-ghost" id="ov-all-obj">View all →</button>
+          <h3>Objectives</h3>
+          <button class="btn btn-sm btn-ghost" id="ov-all-obj">All objectives →</button>
         </div>
         <div class="panel-body-flush table-wrap">
           ${state.objectives.length === 0 ? `
             <div class="empty-state">
-              <strong>No persisted Objectives yet</strong>
-              Click <b>+ New Objective</b> or run a verified WASM skill from <b>Capabilities</b> to execute governed work.
+              <strong>No objectives recorded</strong>
+              Click <b>+ New Objective</b> or open <b>Ask Vraxter</b> to delegate verifiable work.
             </div>
           ` : `
             <table class="data-table">
-              <thead><tr><th>Objective</th><th>Status</th><th>Plan</th><th>Executions</th><th>Updated</th></tr></thead>
+              <thead><tr><th>Objective</th><th>Status</th><th>Plan</th><th>Updated</th></tr></thead>
               <tbody>
-                ${state.objectives.slice(0, 8).map((o) => `
+                ${state.objectives.slice(0, 7).map((o) => `
                   <tr class="clickable" data-open-obj="${esc(o.objective_id)}">
-                    <td><strong>${esc(o.title || o.objective_id)}</strong><div class="mono muted fs-xs">${esc(shortHash(o.objective_id, 20))}</div></td>
+                    <td><strong>${esc(o.title || o.objective_id)}</strong><div class="mono muted fs-xs">${esc(shortHash(o.objective_id, 18))}</div></td>
                     <td>${statusPill(o.status)}</td>
-                    <td class="mono">v${o.active_plan_version || 1}</td>
-                    <td class="mono">${o.node_executions ?? 0}</td>
-                    <td class="mono muted">${fmtTime(o.updated_at)}</td>
+                    <td class="mono muted">v${o.active_plan_version || 1}</td>
+                    <td class="mono muted fs-xs">${fmtTime(o.updated_at)}</td>
                   </tr>
                 `).join("")}
               </tbody>
@@ -419,39 +593,23 @@ function renderOverview() {
 
       <section class="panel">
         <div class="panel-header">
-          <h3>Pending Authority (HITL)</h3>
-          <button class="btn btn-sm btn-ghost" id="ov-all-gov">Governance →</button>
+          <h3>${state.approvals.length > 0 ? "Pending Approvals" : "Recent Activity"}</h3>
+          <button class="btn btn-sm btn-ghost" id="ov-all-audit">Audit log →</button>
         </div>
         <div class="panel-body">
-          ${state.approvals.length === 0 ? `
-            <div class="empty-state">
-              <strong>No operations awaiting authorization</strong>
-              PolicyGate and PlanGate escalations appear here with full execution provenance.
-            </div>
-          ` : state.approvals.slice(0, 4).map((t) => `
+          ${state.approvals.length > 0 ? state.approvals.slice(0, 3).map((t) => `
             <div class="approval-card">
               <div class="row-between mb-xs">
-                <strong class="mono">${esc(shortHash(t.approval_id, 18))}</strong>
+                <strong class="mono fs-sm">${esc(shortHash(t.approval_id, 18))}</strong>
                 ${statusPill(t.state || "pending")}
               </div>
               <div class="secondary fs-sm mb-sm">${esc(t.skill_name || t.capability || "Protected Operation")} — ${esc(t.rationale || t.reason || "Policy escalation")}</div>
-              <button class="btn btn-sm btn-copper" data-inspect-approval="${esc(t.approval_id)}">Inspect &amp; Decide</button>
+              <button class="btn btn-sm btn-copper" data-inspect-approval="${esc(t.approval_id)}">Review</button>
             </div>
-          `).join("")}
-        </div>
-      </section>
-    </div>
-
-    <div class="grid-even">
-      <section class="panel">
-        <div class="panel-header">
-          <h3>Operational &amp; Forensic Timeline</h3>
-          <button class="btn btn-sm btn-ghost" id="ov-all-audit">Audit Ledger →</button>
-        </div>
-        <div class="panel-body">
-          ${recentActivity.length === 0 ? `<div class="empty-state"><strong>No events recorded yet</strong></div>` : `
+          `).join("") : ""}
+          ${timeline.length === 0 ? `<div class="empty-state"><strong>No events yet</strong></div>` : `
             <div class="timeline">
-              ${recentActivity.map((ev) => `
+              ${timeline.map((ev) => `
                 <div class="timeline-item">
                   <span class="timeline-seq">${esc(ev.seq)}</span>
                   <div class="timeline-body">
@@ -465,56 +623,22 @@ function renderOverview() {
           `}
         </div>
       </section>
-
-      <section class="panel">
-        <div class="panel-header">
-          <h3>Recent Evidence &amp; Node Posture</h3>
-          <button class="btn btn-sm btn-ghost" id="ov-all-ev">Evidence Explorer →</button>
-        </div>
-        <div class="panel-body">
-          <div class="kv-grid mb-md">
-            <span class="kv-key">Tenant / Vertical</span><span class="kv-val mono">${esc(h.tenant_id || "default")} / ${esc(h.vertical_id || "secops")}</span>
-            <span class="kv-key">Ledger Head Hash</span><span class="kv-val mono">${esc(shortHash(av.last_hash, 28))}</span>
-            <span class="kv-key">Dual-Sink Audit</span><span class="kv-val">${statusPill(av.dual_sink_consistent !== false ? "verified" : "invalid")}</span>
-            <span class="kv-key">Cognitive Engine</span><span class="kv-val mono">${state.config?.cognitive?.enabled ? `${esc(state.config.cognitive.provider)} / ${esc(state.config.cognitive.model)}` : "Deterministic (Zero LLM)"}</span>
-          </div>
-          <div class="eyebrow mb-sm">Completed Objectives With Exportable Evidence</div>
-          ${completedObjs.length === 0 ? `<div class="muted fs-sm">Complete an Objective or execute a WASM skill to inspect its signed EvidenceBundle.</div>` : completedObjs.slice(0, 4).map((o) => `
-            <div class="row-between pad-row">
-              <div>
-                <strong class="fs-md">${esc(o.title || o.objective_id)}</strong>
-                <div class="mono muted fs-xs">${esc(shortHash(o.objective_id, 22))}</div>
-              </div>
-              <button class="btn btn-sm btn-ghost" data-open-ev="${esc(o.objective_id)}">Inspect Evidence</button>
-            </div>
-          `).join("")}
-        </div>
-      </section>
     </div>
   `;
 }
 
 function bindOverviewEvents() {
   $("ov-all-obj")?.addEventListener("click", () => navigate("objectives"));
-  $("ov-all-gov")?.addEventListener("click", () => navigate("governance"));
-  $("ov-all-audit")?.addEventListener("click", () => navigate("evidence"));
-  $("ov-all-ev")?.addEventListener("click", () => navigate("evidence"));
+  $("ov-all-audit")?.addEventListener("click", () => { state.evidenceTab = "ledger"; navigate("evidence"); });
   document.querySelectorAll("[data-open-obj]").forEach((el) => {
-    el.addEventListener("click", async () => {
-      await openObjective(el.dataset.openObj);
-    });
-  });
-  document.querySelectorAll("[data-open-ev]").forEach((el) => {
-    el.addEventListener("click", async () => {
-      await openEvidenceForObjective(el.dataset.openEv);
-    });
+    el.addEventListener("click", () => openObjective(el.dataset.openObj));
   });
   document.querySelectorAll("[data-inspect-approval]").forEach((el) => {
     el.addEventListener("click", () => openApprovalDrawer(el.dataset.inspectApproval));
   });
 }
 
-// ---------- 2. OBJECTIVES (List + 5-Tab Detail + Interactive DAG + Plan v1/v2 Compare) ----------
+// ---------- 2. OBJECTIVES (List + 5-Tab Detail + Interactive DAG + Plan v1/v2) ----------
 async function openObjective(id) {
   state.selectedObjectiveId = id;
   state.objectiveTab = "overview";
@@ -528,6 +652,7 @@ async function loadObjectiveDetail(id) {
     state.objectiveDetail = await apiGet(`/api/operations/objectives/get?objective_id=${encodeURIComponent(id)}`);
     const plans = state.objectiveDetail?.plans || [];
     state.selectedPlanVersion = plans.length > 0 ? plans[plans.length - 1].plan_version : null;
+    updateLLMPopupContext();
   } catch (err) {
     showToast(`Failed to load Objective ${id}: ${err.message}`, "error");
     state.objectiveDetail = null;
@@ -535,14 +660,12 @@ async function loadObjectiveDetail(id) {
 }
 
 function renderObjectives() {
-  if (state.selectedObjectiveId && state.objectiveDetail) {
-    return renderObjectiveDetail();
-  }
+  if (state.selectedObjectiveId && state.objectiveDetail) return renderObjectiveDetail();
   const filtered = state.objectives.filter((o) => {
     if (state.objectiveFilter !== "all" && String(o.status).toLowerCase() !== state.objectiveFilter) return false;
     if (state.objectiveSearch) {
       const q = state.objectiveSearch.toLowerCase();
-      return String(o.title || "").toLowerCase().includes(q) || String(o.objective_id || "").toLowerCase().includes(q) || String(o.goal || "").toLowerCase().includes(q);
+      return String(o.title || "").toLowerCase().includes(q) || String(o.objective_id || "").toLowerCase().includes(q);
     }
     return true;
   });
@@ -550,15 +673,15 @@ function renderObjectives() {
   const statuses = ["all", "running", "paused_hitl", "completed", "failed", "aborted"];
   return `
     <div class="toolbar">
-      <div class="toolbar-group">
+      <div class="toolbar-group toolbar-wrap">
         ${statuses.map((st) => `
           <button class="btn btn-sm ${state.objectiveFilter === st ? "btn-copper" : "btn-ghost"}" data-obj-filter="${st}">
-            ${esc(st.replace(/_/g, " ").toUpperCase())}
+            ${esc(st.replace(/_/g, " "))}
           </button>
         `).join("")}
       </div>
       <div class="toolbar-group">
-        <input id="obj-search" type="text" value="${esc(state.objectiveSearch)}" placeholder="Filter by title or ID..." class="w-md">
+        <input id="obj-search" type="text" value="${esc(state.objectiveSearch)}" placeholder="Filter objectives..." class="w-md">
       </div>
     </div>
 
@@ -566,27 +689,20 @@ function renderObjectives() {
       <div class="panel-body-flush table-wrap">
         ${filtered.length === 0 ? `
           <div class="empty-state">
-            <strong>No matching Objectives</strong>
-            Create a new Objective using the <b>+ New Objective</b> button in the top bar.
+            <strong>No matching objectives</strong>
+            Use <b>+ New Objective</b> to submit a deterministic DAG or goal-driven workflow.
           </div>
         ` : `
           <table class="data-table">
-            <thead>
-              <tr><th>Objective</th><th>Status</th><th>Requested By</th><th>Scope</th><th>Plan Ver</th><th>Node Runs</th><th>Updated</th></tr>
-            </thead>
+            <thead><tr><th>Objective</th><th>Status</th><th>Requested By</th><th>Plan</th><th>Updated</th></tr></thead>
             <tbody>
               ${filtered.map((o) => `
                 <tr class="clickable" data-open-obj="${esc(o.objective_id)}">
-                  <td>
-                    <strong>${esc(o.title || "(untitled)")}</strong>
-                    <div class="mono muted fs-xs">${esc(o.objective_id)}</div>
-                  </td>
+                  <td><strong>${esc(o.title || "(untitled)")}</strong><div class="mono muted fs-xs">${esc(o.objective_id)}</div></td>
                   <td>${statusPill(o.status)}</td>
-                  <td class="mono">${esc(o.requested_by || "—")}</td>
-                  <td class="mono muted">${esc(o.tenant_id || "default")} / ${esc(o.vertical_id || "secops")}</td>
-                  <td class="mono">v${o.active_plan_version || 1}</td>
-                  <td class="mono">${o.node_executions ?? 0}</td>
-                  <td class="mono muted">${fmtTime(o.updated_at)}</td>
+                  <td class="mono muted">${esc(o.requested_by || "—")}</td>
+                  <td class="mono muted">v${o.active_plan_version || 1}</td>
+                  <td class="mono muted fs-xs">${fmtTime(o.updated_at)}</td>
                 </tr>
               `).join("")}
             </tbody>
@@ -607,11 +723,11 @@ function renderObjectiveDetail() {
   const nonTerminal = !["completed", "failed", "aborted"].includes(String(o.status).toLowerCase());
 
   const tabs = [
-    ["overview", "1. Overview"],
-    ["plan", `2. Execution Plan (${plans.length})`],
-    ["activity", "3. Activity"],
-    ["evidence", "4. Evidence"],
-    ["config", "5. Configuration"],
+    ["overview", "Overview"],
+    ["plan", `Execution Plan (${plans.length})`],
+    ["activity", "Activity"],
+    ["evidence", "Evidence"],
+    ["config", "Provenance"],
   ];
 
   let tabContent = "";
@@ -619,31 +735,25 @@ function renderObjectiveDetail() {
     tabContent = `
       <div class="grid-2">
         <section class="panel">
-          <div class="panel-header"><h3>Objective Specification</h3>${statusPill(o.status)}</div>
+          <div class="panel-header"><h3>Goal &amp; Status</h3>${statusPill(o.status)}</div>
           <div class="panel-body">
             <p class="mt-0 secondary">${esc(o.goal || "No goal description.")}</p>
-            ${o.evaluation_summary ? `<div class="kv-grid mb-sm"><span class="kv-key">Evaluation</span><span class="kv-val">${esc(o.evaluation_summary)}</span></div>` : ""}
-            ${o.failure_reason ? `<div class="inline-error mb-sm">Failure reason: ${esc(o.failure_reason)}</div>` : ""}
+            ${o.failure_reason ? `<div class="inline-error mb-sm">${esc(o.failure_reason)}</div>` : ""}
             <div class="kv-grid">
               <span class="kv-key">Objective ID</span><span class="kv-val mono">${esc(o.objective_id)}</span>
               <span class="kv-key">Requested By</span><span class="kv-val mono">${esc(o.requested_by || "—")}</span>
-              <span class="kv-key">Tenant / Vertical</span><span class="kv-val mono">${esc(o.tenant_id)} / ${esc(o.vertical_id)}</span>
-              <span class="kv-key">Termination Policy</span><span class="kv-val mono">${esc(o.termination_policy || "fail_fast")}</span>
-              <span class="kv-key">Active Plan</span><span class="kv-val mono">v${o.active_plan_version || 1} (${plans.length} version(s))</span>
-              <span class="kv-key">Created</span><span class="kv-val mono">${fmtTime(o.created_at)}</span>
-              <span class="kv-key">Completed</span><span class="kv-val mono">${fmtTime(o.completed_at)}</span>
+              <span class="kv-key">Policy</span><span class="kv-val mono">${esc(o.termination_policy || "fail_fast")}</span>
+              <span class="kv-key">Active Plan</span><span class="kv-val mono">v${o.active_plan_version || 1}</span>
+              <span class="kv-key">Updated</span><span class="kv-val mono">${fmtTime(o.updated_at)}</span>
             </div>
           </div>
         </section>
         <section class="panel">
-          <div class="panel-header"><h3>Acceptance Criteria</h3><span class="mono muted">${criteria.length} evaluated</span></div>
+          <div class="panel-header"><h3>Acceptance Criteria</h3></div>
           <div class="panel-body">
-            ${criteria.length === 0 ? `<div class="muted">No explicit acceptance criteria attached; success determined by DAG workflow completion.</div>` : criteria.map((c) => `
+            ${criteria.length === 0 ? `<div class="muted fs-sm">Success determined by verified DAG completion.</div>` : criteria.map((c) => `
               <div class="row-start pad-row">
-                <div>
-                  <strong>${esc(c.description || c.id)}</strong>
-                  ${c.detail ? `<div class="muted fs-xs">${esc(c.detail)}</div>` : ""}
-                </div>
+                <div><strong>${esc(c.description || c.id)}</strong>${c.detail ? `<div class="muted fs-xs">${esc(c.detail)}</div>` : ""}</div>
                 ${statusPill(c.passed ? "completed" : "failed")}
               </div>
             `).join("")}
@@ -655,19 +765,14 @@ function renderObjectiveDetail() {
     const activePlan = plans.find((p) => p.plan_version === state.selectedPlanVersion) || plans[plans.length - 1];
     const planNodes = activePlan ? nodes.filter((n) => n.plan_version === activePlan.plan_version) : nodes;
     const prevPlan = activePlan && plans.length > 1 ? plans.find((p) => p.plan_version === activePlan.plan_version - 1) : null;
-
     tabContent = `
       ${plans.length > 1 ? `
-        <div class="eyebrow mb-sm">IMMUTABLE PLAN VERSIONS &amp; REPLANNING COMPARISON</div>
         <div class="plan-compare-grid">
           ${plans.map((p) => `
             <div class="plan-ver-card ${p.plan_version === activePlan?.plan_version ? "selected" : ""}" data-select-plan="${p.plan_version}">
-              <div class="row-between">
-                <strong class="mono">Plan v${p.plan_version}</strong>
-                ${statusPill(p.workflow_status)}
-              </div>
-              <div class="kpi-value kpi-num-md">${(p.dag?.nodes || []).length} <span class="muted fs-xs fw-norm">workflow nodes</span></div>
-              <div class="mono muted fs-2xs">hash: ${esc(shortHash(p.plan_hash, 14))} · ${esc(p.planner_id || "deterministic")}</div>
+              <div class="row-between"><strong class="mono">Plan v${p.plan_version}</strong>${statusPill(p.workflow_status)}</div>
+              <div class="metric-value kpi-num-md">${(p.dag?.nodes || []).length} <span class="muted fs-xs fw-norm">nodes</span></div>
+              <div class="mono muted fs-2xs">${esc(shortHash(p.plan_hash, 14))}</div>
             </div>
           `).join("")}
         </div>
@@ -676,32 +781,18 @@ function renderObjectiveDetail() {
       ${renderInteractiveDAGSection(activePlan, planNodes)}
     `;
   } else if (state.objectiveTab === "activity") {
-    const relatedAudit = state.auditEntries.filter((e) => !o.audit_seq_from || Number(e.seq) >= Number(o.audit_seq_from));
     tabContent = `
       <section class="panel">
-        <div class="panel-header"><h3>Forensic Activity Timeline</h3><span class="mono muted">From Audit Seq #${o.audit_seq_from || 1}</span></div>
+        <div class="panel-header"><h3>Execution Timeline</h3></div>
         <div class="panel-body">
           <div class="timeline">
             ${nodes.map((n) => `
               <div class="timeline-item">
                 <span class="timeline-seq">NODE</span>
-                <div class="timeline-body">
-                  <strong>${esc(n.node_id)} (Plan v${n.plan_version}) — ${esc(n.status)}</strong>
-                  <span>Attempts: ${n.attempts || 1} · Operation: ${esc(shortHash(n.operation_id, 18))}${n.error ? ` · Error: ${esc(n.error)}` : ""}</span>
-                </div>
-                <span class="mono muted">${fmtTime(n.completed_at || n.updated_at)}</span>
+                <div class="timeline-body"><strong>${esc(n.node_id)} — ${esc(n.status)}</strong><span>Attempts: ${n.attempts || 1}${n.error ? ` · ${esc(n.error)}` : ""}</span></div>
+                <span class="mono muted fs-2xs">${fmtTime(n.completed_at || n.updated_at)}</span>
               </div>
-            `).join("")}
-            ${relatedAudit.slice(0, 15).map((e) => `
-              <div class="timeline-item">
-                <span class="timeline-seq">#${e.seq}</span>
-                <div class="timeline-body">
-                  <strong>${esc(e.kind)}</strong>
-                  <span>${esc(e.principal_id || "kernel")} — ${esc(e.summary)}</span>
-                </div>
-                <span class="mono muted">${fmtTime(e.timestamp)}</span>
-              </div>
-            `).join("")}
+            `).join("") || `<div class="muted fs-sm">No node transitions recorded.</div>`}
           </div>
         </div>
       </section>
@@ -712,17 +803,13 @@ function renderObjectiveDetail() {
     const activePlan = plans[plans.length - 1] || {};
     tabContent = `
       <section class="panel">
-        <div class="panel-header"><h3>Execution Provenance &amp; Cryptographic Context</h3></div>
+        <div class="panel-header"><h3>Cryptographic Provenance</h3></div>
         <div class="panel-body">
           <div class="kv-grid">
-            <span class="kv-key">Active Plan Version</span><span class="kv-val mono">v${o.active_plan_version || 1}</span>
-            <span class="kv-key">Planner ID</span><span class="kv-val mono">${esc(activePlan.planner_id || "deterministic")} (${esc(activePlan.planner_version || "1.0")})</span>
             <span class="kv-key">Plan Hash</span><span class="kv-val mono">${esc(activePlan.plan_hash || "—")}</span>
-            <span class="kv-key">Parent Plan Hash</span><span class="kv-val mono">${esc(activePlan.parent_plan_hash || "none (initial plan)")}</span>
             <span class="kv-key">Policy Hash</span><span class="kv-val mono">${esc(activePlan.policy_hash || ev?.policy_hash || "—")}</span>
-            <span class="kv-key">Exec Context Hash</span><span class="kv-val mono">${esc(activePlan.execution_context_hash || ev?.execution_context_hash || "—")}</span>
+            <span class="kv-key">Context Hash</span><span class="kv-val mono">${esc(activePlan.execution_context_hash || ev?.execution_context_hash || "—")}</span>
             <span class="kv-key">Config Hash</span><span class="kv-val mono">${esc(activePlan.config_hash || ev?.config_hash || "—")}</span>
-            <span class="kv-key">Approved By</span><span class="kv-val mono">${(activePlan.approved_by || []).join(", ") || "—"}</span>
           </div>
         </div>
       </section>
@@ -732,19 +819,18 @@ function renderObjectiveDetail() {
   return `
     <div class="toolbar">
       <div class="toolbar-group">
-        <button id="btn-back-objs" class="btn btn-sm btn-ghost">← All Objectives</button>
+        <button id="btn-back-objs" class="btn btn-sm btn-ghost">← Back</button>
         <strong class="fs-lg">${esc(o.title || o.objective_id)}</strong>
         ${statusPill(o.status)}
       </div>
       <div class="toolbar-group">
         ${nonTerminal ? `
-          <button id="btn-resume-obj" class="btn btn-sm btn-emerald">▶ Resume Objective</button>
-          <button id="btn-abort-obj" class="btn btn-sm btn-crimson">■ Abort Objective</button>
+          <button id="btn-resume-obj" class="btn btn-sm btn-emerald">Resume</button>
+          <button id="btn-abort-obj" class="btn btn-sm btn-crimson">Abort</button>
         ` : ""}
         <button id="btn-verify-obj-ev" class="btn btn-sm btn-copper">Verify Evidence</button>
       </div>
     </div>
-
     <div class="tabs-bar">
       ${tabs.map(([id, label]) => `<button class="tab-btn ${state.objectiveTab === id ? "active" : ""}" data-obj-tab="${id}">${esc(label)}</button>`).join("")}
     </div>
@@ -757,14 +843,12 @@ function renderPlanDiffBanner(prev, curr) {
   const currIds = new Set((curr.dag?.nodes || []).map((n) => n.node_id || n.id));
   const added = [...currIds].filter((id) => !prevIds.has(id));
   const removed = [...prevIds].filter((id) => !currIds.has(id));
-  const kept = [...currIds].filter((id) => prevIds.has(id));
   return `
     <div class="panel mb-md panel-copper-left">
       <div class="panel-body row-gap-lg fs-sm">
-        <span><strong>Plan v${prev.plan_version} → v${curr.plan_version} Delta:</strong></span>
-        <span class="text-emerald">+${added.length} added (${esc(added.join(", ") || "none")})</span>
-        <span class="text-crimson">-${removed.length} removed (${esc(removed.join(", ") || "none")})</span>
-        <span class="muted">${kept.length} preserved</span>
+        <strong>Plan v${prev.plan_version} → v${curr.plan_version}</strong>
+        <span class="text-emerald">+${added.length} added</span>
+        <span class="text-crimson">-${removed.length} removed</span>
       </div>
     </div>
   `;
@@ -777,11 +861,8 @@ function renderInteractiveDAGSection(plan, nodeRecords) {
     _cap: n.capability || n.name || n.skill_name || n.target || "skill",
   }));
   const recMap = Object.fromEntries((nodeRecords || []).map((r) => [r.node_id, r]));
-  if (specNodes.length === 0) {
-    return `<section class="panel"><div class="empty-state"><strong>No DAG nodes in this plan</strong></div></section>`;
-  }
+  if (specNodes.length === 0) return `<section class="panel"><div class="empty-state"><strong>No DAG nodes in this plan</strong></div></section>`;
 
-  // Topological level assignment
   const levels = {};
   const assignLevel = (id, seen = new Set()) => {
     if (levels[id] != null) return levels[id];
@@ -796,35 +877,28 @@ function renderInteractiveDAGSection(plan, nodeRecords) {
   specNodes.forEach((n) => assignLevel(n._id));
 
   const cols = {};
-  specNodes.forEach((n) => {
-    const l = levels[n._id] || 0;
-    (cols[l] = cols[l] || []).push(n);
-  });
+  specNodes.forEach((n) => { (cols[levels[n._id] || 0] = cols[levels[n._id] || 0] || []).push(n); });
 
-  const nodeW = 190, nodeH = 66, gapX = 70, gapY = 24;
+  const nodeW = 186, nodeH = 62, gapX = 64, gapY = 20;
   const pos = {};
   let maxCol = 0, maxRow = 0;
   Object.entries(cols).forEach(([lvlStr, list]) => {
     const lvl = Number(lvlStr);
     maxCol = Math.max(maxCol, lvl);
     maxRow = Math.max(maxRow, list.length);
-    list.forEach((n, idx) => {
-      pos[n._id] = { x: 20 + lvl * (nodeW + gapX), y: 20 + idx * (nodeH + gapY) };
-    });
+    list.forEach((n, idx) => { pos[n._id] = { x: 18 + lvl * (nodeW + gapX), y: 18 + idx * (nodeH + gapY) }; });
   });
 
-  const svgW = Math.max(640, (maxCol + 1) * (nodeW + gapX) + 40);
-  const svgH = Math.max(190, maxRow * (nodeH + gapY) + 40);
+  const svgW = Math.max(580, (maxCol + 1) * (nodeW + gapX) + 36);
+  const svgH = Math.max(180, maxRow * (nodeH + gapY) + 36);
 
   let edgesSVG = "";
   specNodes.forEach((n) => {
     (n.depends_on || []).forEach((dep) => {
       const a = pos[dep], b = pos[n._id];
       if (!a || !b) return;
-      const x1 = a.x + nodeW, y1 = a.y + nodeH / 2;
-      const x2 = b.x, y2 = b.y + nodeH / 2;
-      const mx = (x1 + x2) / 2;
-      edgesSVG += `<path d="M ${x1} ${y1} C ${mx} ${y1}, ${mx} ${y2}, ${x2} ${y2}" fill="none" stroke="var(--accent-sapphire)" stroke-width="1.6" stroke-opacity="0.7" />`;
+      const x1 = a.x + nodeW, y1 = a.y + nodeH / 2, x2 = b.x, y2 = b.y + nodeH / 2, mx = (x1 + x2) / 2;
+      edgesSVG += `<path d="M ${x1} ${y1} C ${mx} ${y1}, ${mx} ${y2}, ${x2} ${y2}" fill="none" stroke="var(--accent-sapphire)" stroke-width="1.4" stroke-opacity="0.65" />`;
     });
   });
 
@@ -838,15 +912,15 @@ function renderInteractiveDAGSection(plan, nodeRecords) {
     if (st === "succeeded" || st === "completed") { stroke = "var(--led-emerald)"; led = "var(--led-emerald)"; }
     else if (st === "failed" || st === "denied") { stroke = "var(--led-crimson)"; led = "var(--led-crimson)"; }
     else if (st === "paused_hitl" || st === "running") { stroke = "var(--led-amber)"; led = "var(--led-amber)"; }
-    if (n._id === selectedId) stroke = "var(--accent-copper-light)";
+    if (n._id === selectedId) stroke = "var(--copper-light)";
 
     nodesSVG += `
       <g class="dag-node" data-dag-node="${esc(n._id)}" transform="translate(${p.x},${p.y})">
-        <rect width="${nodeW}" height="${nodeH}" rx="6" fill="var(--bg-panel)" stroke="${stroke}" stroke-width="${n._id === selectedId ? 2 : 1.2}" />
-        <circle cx="14" cy="18" r="4" fill="${led}" />
-        <text x="26" y="22" fill="var(--text-primary)" font-family="var(--font-mono)" font-size="11.5" font-weight="600">${esc(shortHash(n._id, 18))}</text>
-        <text x="14" y="40" fill="var(--accent-copper-light)" font-family="var(--font-mono)" font-size="10.5">${esc(shortHash(n._cap, 22))}</text>
-        <text x="14" y="55" fill="var(--text-muted)" font-family="var(--font-mono)" font-size="9.5">${esc(st.toUpperCase())}${rec.attempts ? ` · try ${rec.attempts}` : ""}</text>
+        <rect width="${nodeW}" height="${nodeH}" rx="5" fill="var(--bg-panel)" stroke="${stroke}" stroke-width="${n._id === selectedId ? 1.8 : 1.1}" />
+        <circle cx="13" cy="17" r="3.5" fill="${led}" />
+        <text x="24" y="21" fill="var(--text-primary)" font-family="var(--font-mono)" font-size="11" font-weight="500">${esc(shortHash(n._id, 18))}</text>
+        <text x="13" y="38" fill="var(--copper-light)" font-family="var(--font-mono)" font-size="10">${esc(shortHash(n._cap, 22))}</text>
+        <text x="13" y="52" fill="var(--text-muted)" font-family="var(--font-mono)" font-size="9">${esc(st.toUpperCase())}</text>
       </g>
     `;
   });
@@ -857,33 +931,19 @@ function renderInteractiveDAGSection(plan, nodeRecords) {
   return `
     <div class="grid-2">
       <section class="panel">
-        <div class="panel-header">
-          <h3>Interactive Workflow DAG (Plan v${plan?.plan_version || 1})</h3>
-          <span class="mono muted">${specNodes.length} nodes · click a node to inspect</span>
-        </div>
-        <div class="panel-body">
-          <div class="dag-canvas">
-            <svg width="${svgW}" height="${svgH}" viewBox="0 0 ${svgW} ${svgH}">${edgesSVG}${nodesSVG}</svg>
-          </div>
-        </div>
+        <div class="panel-header"><h3>Workflow DAG (v${plan?.plan_version || 1})</h3><span class="mono muted fs-xs">${specNodes.length} nodes</span></div>
+        <div class="panel-body"><div class="dag-canvas"><svg width="${svgW}" height="${svgH}" viewBox="0 0 ${svgW} ${svgH}">${edgesSVG}${nodesSVG}</svg></div></div>
       </section>
       <section class="panel">
-        <div class="panel-header">
-          <h3>Node Inspector: <span class="mono">${esc(selSpec._id)}</span></h3>
-          ${statusPill(selRec.status || "pending")}
-        </div>
+        <div class="panel-header"><h3>Node: <span class="mono">${esc(selSpec._id)}</span></h3>${statusPill(selRec.status || "pending")}</div>
         <div class="panel-body">
           <div class="kv-grid mb-sm">
-            <span class="kv-key">Skill / Cap</span><span class="kv-val mono">${esc(selSpec._cap)}</span>
-            <span class="kv-key">Dependencies</span><span class="kv-val mono">${(selSpec.depends_on || []).join(", ") || "root"}</span>
-            <span class="kv-key">Operation ID</span><span class="kv-val mono">${esc(selRec.operation_id || "—")}</span>
-            <span class="kv-key">WASM SHA-256</span><span class="kv-val mono">${esc(shortHash(selRec.wasm_sha256, 24))}</span>
+            <span class="kv-key">Capability</span><span class="kv-val mono">${esc(selSpec._cap)}</span>
+            <span class="kv-key">Depends On</span><span class="kv-val mono">${(selSpec.depends_on || []).join(", ") || "root"}</span>
             <span class="kv-key">Attempts</span><span class="kv-val mono">${selRec.attempts ?? 0}</span>
           </div>
           ${selRec.error ? `<div class="inline-error mb-sm">${esc(selRec.error)}</div>` : ""}
-          <div class="eyebrow mb-xs">Resolved Input</div>
-          <pre class="code-block mb-sm code-sm">${esc(prettyJSON(selRec.resolved_input || selSpec.static_input || {}))}</pre>
-          <div class="eyebrow mb-xs">Execution Output</div>
+          <div class="eyebrow mb-xs">Output</div>
           <pre class="code-block code-md">${esc(prettyJSON(selRec.output || {}))}</pre>
         </div>
       </section>
@@ -899,50 +959,23 @@ function bindObjectivesEvents() {
   document.querySelectorAll("[data-open-obj]").forEach((el) => {
     el.addEventListener("click", () => openObjective(el.dataset.openObj));
   });
-  $("btn-back-objs")?.addEventListener("click", () => {
-    state.selectedObjectiveId = null;
-    state.objectiveDetail = null;
-    renderCurrentView();
-  });
+  $("btn-back-objs")?.addEventListener("click", () => { state.selectedObjectiveId = null; state.objectiveDetail = null; updateLLMPopupContext(); renderCurrentView(); });
   document.querySelectorAll("[data-obj-tab]").forEach((b) => {
     b.addEventListener("click", () => { state.objectiveTab = b.dataset.objTab; renderCurrentView(); });
   });
   document.querySelectorAll("[data-select-plan]").forEach((el) => {
-    el.addEventListener("click", () => {
-      state.selectedPlanVersion = Number(el.dataset.selectPlan);
-      state.selectedDagNodeId = null;
-      renderCurrentView();
-    });
+    el.addEventListener("click", () => { state.selectedPlanVersion = Number(el.dataset.selectPlan); state.selectedDagNodeId = null; renderCurrentView(); });
   });
   document.querySelectorAll("[data-dag-node]").forEach((el) => {
-    el.addEventListener("click", () => {
-      state.selectedDagNodeId = el.dataset.dagNode;
-      renderCurrentView();
-    });
+    el.addEventListener("click", () => { state.selectedDagNodeId = el.dataset.dagNode; renderCurrentView(); });
   });
   $("btn-resume-obj")?.addEventListener("click", async () => {
-    try {
-      await apiPost("/api/operations/objectives/resume", { objective_id: state.selectedObjectiveId });
-      showToast("Objective resumed via Trust Kernel.", "ok");
-      await syncCoreState();
-      await loadObjectiveDetail(state.selectedObjectiveId);
-      renderCurrentView();
-    } catch (e) { showToast(e.message, "error"); }
+    try { await apiPost("/api/operations/objectives/resume", { objective_id: state.selectedObjectiveId }); showToast("Objective resumed.", "ok"); await syncCoreState(); await loadObjectiveDetail(state.selectedObjectiveId); renderCurrentView(); } catch (e) { showToast(e.message, "error"); }
   });
   $("btn-abort-obj")?.addEventListener("click", async () => {
-    try {
-      await apiPost("/api/operations/objectives/abort", { objective_id: state.selectedObjectiveId, reason: "Aborted from Operations Console" });
-      showToast("Objective aborted cleanly.", "ok");
-      await syncCoreState();
-      await loadObjectiveDetail(state.selectedObjectiveId);
-      renderCurrentView();
-    } catch (e) { showToast(e.message, "error"); }
+    try { await apiPost("/api/operations/objectives/abort", { objective_id: state.selectedObjectiveId, reason: "Aborted from console" }); showToast("Objective aborted.", "ok"); await syncCoreState(); await loadObjectiveDetail(state.selectedObjectiveId); renderCurrentView(); } catch (e) { showToast(e.message, "error"); }
   });
-  $("btn-verify-obj-ev")?.addEventListener("click", async () => {
-    await verifyEvidenceFor(state.selectedObjectiveId);
-    state.objectiveTab = "evidence";
-    renderCurrentView();
-  });
+  $("btn-verify-obj-ev")?.addEventListener("click", async () => { await verifyEvidenceFor(state.selectedObjectiveId); state.objectiveTab = "evidence"; renderCurrentView(); });
   bindEvidenceCardButtons();
 }
 
@@ -955,20 +988,14 @@ function renderWorkflows() {
   return `
     <div class="toolbar">
       <div class="toolbar-group">
-        <span class="eyebrow">SELECT PERSISTED WORKFLOW EXECUTION</span>
         <select id="wf-obj-select" class="w-lg">
-          <option value="">-- Choose an Objective workflow --</option>
-          ${state.objectives.map((o) => `<option value="${esc(o.objective_id)}" ${o.objective_id === state.selectedObjectiveId ? "selected" : ""}>${esc(o.title || o.objective_id)} [${esc(o.status)} · plan v${o.active_plan_version || 1}]</option>`).join("")}
+          <option value="">Select persisted Objective workflow...</option>
+          ${state.objectives.map((o) => `<option value="${esc(o.objective_id)}" ${o.objective_id === state.selectedObjectiveId ? "selected" : ""}>${esc(o.title || o.objective_id)} [${esc(o.status)}]</option>`).join("")}
         </select>
       </div>
     </div>
     ${detail && activePlan ? renderInteractiveDAGSection(activePlan, planNodes) : `
-      <section class="panel">
-        <div class="empty-state">
-          <strong>Select an Objective above to inspect its live DAG execution</strong>
-          Every Workflow is persisted with immutable PlanVersions, node states, inputs, outputs, and operation links.
-        </div>
-      </section>
+      <section class="panel"><div class="empty-state"><strong>Select an Objective to inspect its DAG</strong>Nodes, dependencies, and outputs appear here once selected.</div></section>
     `}
   `;
 }
@@ -987,114 +1014,84 @@ function bindWorkflowsEvents() {
   });
 }
 
-// ---------- 4. INTELLIGENCE WORKSPACE (3-Pane) ----------
+// ---------- 4. INTELLIGENCE WORKSPACE ----------
 async function loadSession(id) {
   state.activeSessionId = id;
   try {
     const resp = await apiGet(`/api/intelligence/sessions/get?session_id=${encodeURIComponent(id)}`);
     state.activeSession = resp?.session || null;
-  } catch (e) {
-    showToast(`Session load failed: ${e.message}`, "error");
-  }
+  } catch (e) { showToast(`Session load failed: ${e.message}`, "error"); }
 }
 
 function renderIntelligence() {
   const cog = state.config?.cognitive || {};
   const airgap = state.health?.airgap_mode;
   const turns = state.activeSession?.turns || [];
-  const lastResp = state.lastConverseResp;
-  const plan = lastResp?.pending_plan || lastResp?.plan || null;
+  const plan = state.lastConverseResp?.pending_plan || state.lastConverseResp?.plan || null;
 
   return `
     <div class="intel-layout">
-      <!-- Left Rail: Encrypted Sessions -->
       <div class="intel-col">
         <div class="panel-header">
           <h3>Sessions</h3>
           <button id="btn-new-session" class="btn btn-sm btn-copper">+ New</button>
         </div>
         <div class="panel-body scroll-y flex-1 stack-xs">
-          ${state.sessions.length === 0 ? `<div class="muted fs-sm">No sessions yet. Click + New to create an encrypted session.</div>` : state.sessions.map((s) => `
+          ${state.sessions.length === 0 ? `<div class="muted fs-sm">No sessions yet.</div>` : state.sessions.map((s) => `
             <button class="nav-item ${s.session_id === state.activeSessionId ? "active" : ""}" data-load-session="${esc(s.session_id)}">
-              <span class="nav-meta">
-                <strong>${esc(s.title || shortHash(s.session_id, 14))}</strong>
-                <small class="mono">${esc(s.status || "open")} · ${esc(shortHash(s.session_id, 10))}</small>
-              </span>
+              <span class="nav-text">${esc(s.title || shortHash(s.session_id, 14))}</span>
             </button>
           `).join("")}
         </div>
       </div>
 
-      <!-- Center Pane: Guided Conversation Stream -->
       <div class="intel-col">
         <div class="panel-header">
-          <div>
-            <h3>${esc(state.activeSession?.title || "Intelligence Conversation")}</h3>
-            <span class="mono muted fs-xs">Routed through SessionService → PlanGate → PolicyGate → Sandbox</span>
-          </div>
-          <span class="pill ${cog.enabled ? "pill-copper" : "pill-sapphire"}">${cog.enabled ? esc(`${cog.provider || "local"} / ${cog.model || "model"}`) : "DETERMINISTIC MODE"}</span>
+          <div><h3>${esc(state.activeSession?.title || "Conversation")}</h3></div>
+          <span class="pill ${cog.enabled ? "pill-copper" : "pill-sapphire"}">${cog.enabled ? esc(cog.provider || "local") : "Deterministic"}</span>
         </div>
         <div id="chat-feed" class="chat-feed">
           ${turns.length === 0 ? `
-            <div class="empty-state">
-              <strong>Delegate an Objective or run an operational query</strong>
-              Conversations never bypass PolicyGate. Select <b>plan_first</b> to inspect and authorize an ExecutionPlan before execution.
-            </div>
+            <div class="empty-state"><strong>Express an operational goal</strong>All proposals pass through PlanGate and PolicyGate before execution.</div>
           ` : turns.map((t) => `
             <div class="chat-turn ${String(t.role).toLowerCase() === "user" ? "user" : ""}">
-              <div class="chat-turn-hdr">
-                <span>${String(t.role).toLowerCase() === "user" ? "OPERATOR" : "═(●)═ VRAXTER"}</span>
-                <span>${fmtTime(t.timestamp)}</span>
-              </div>
+              <div class="chat-turn-hdr"><span>${String(t.role).toLowerCase() === "user" ? "OPERATOR" : "═(●)═ VRAXTER"}</span><span>${fmtTime(t.timestamp)}</span></div>
               <div class="chat-turn-body">${esc(t.content || "")}</div>
             </div>
           `).join("")}
         </div>
         <form id="intel-form" class="chat-composer">
-          <textarea id="intel-input" rows="2" placeholder="Describe an operational objective, investigation, or query..."></textarea>
+          <textarea id="intel-input" rows="2" placeholder="Describe an objective, investigation, or operational query..."></textarea>
           <div class="chat-composer-row">
-            <select id="intel-plan-mode" class="w-md">
-              <option value="plan_first">PlanGate: plan_first (Review plan)</option>
-              <option value="auto">PlanGate: auto (Policy-governed)</option>
+            <select id="intel-plan-mode" class="select-compact">
+              <option value="plan_first">PlanGate: Review plan</option>
+              <option value="auto">PlanGate: Auto</option>
             </select>
             <div class="flex-1"></div>
-            <button type="submit" class="btn btn-copper">Send to Trust Kernel</button>
+            <button type="submit" class="btn btn-sm btn-copper">Send</button>
           </div>
         </form>
       </div>
 
-      <!-- Right Rail: Execution Inspector + Context -->
       <div class="intel-col">
-        <div class="panel-header"><h3>Execution &amp; PlanGate</h3></div>
+        <div class="panel-header"><h3>PlanGate &amp; Context</h3></div>
         <div class="panel-body scroll-y flex-1 stack-md">
           ${plan ? `
             <div class="approval-card">
-              <span class="eyebrow">PENDING EXECUTION PLAN</span>
-              <strong class="mono">${esc(shortHash(plan.plan_id, 18))}</strong>
-              <p class="secondary fs-sm my-xs">${esc(plan.summary || "Signed PlanGate proposal")}</p>
+              <span class="eyebrow">PENDING PLAN</span>
+              <p class="secondary fs-sm my-xs">${esc(plan.summary || shortHash(plan.plan_id, 16))}</p>
               <div class="row-gap mt-sm">
-                <button class="btn btn-sm btn-emerald" id="btn-approve-plan" data-plan-id="${esc(plan.plan_id)}">Approve Plan</button>
+                <button class="btn btn-sm btn-emerald" id="btn-approve-plan" data-plan-id="${esc(plan.plan_id)}">Approve</button>
                 <button class="btn btn-sm btn-crimson" id="btn-reject-plan" data-plan-id="${esc(plan.plan_id)}">Reject</button>
               </div>
             </div>
-          ` : `<div class="muted fs-sm">Proposed ExecutionPlans and WASM execution receipts appear here when triggered.</div>`}
-
+          ` : `<div class="muted fs-sm">No pending execution plan.</div>`}
           <div class="section-sep">
-            <span class="eyebrow mb-sm">EXECUTION CONTEXT</span>
+            <span class="eyebrow mb-sm">CONTEXT</span>
             <div class="kv-grid">
-              <span class="kv-key">Isolation</span><span class="kv-val">${statusPill(airgap ? "verified" : "pending")} <span class="mono">${airgap ? "LOCAL / AIRGAP" : "HYBRID"}</span></span>
-              <span class="kv-key">LLM Mode</span><span class="kv-val mono">${cog.enabled ? "Cognitive Enabled" : "Offline Deterministic"}</span>
-              <span class="kv-key">Capabilities</span><span class="kv-val mono">${state.capabilities.length} discovered</span>
-              <span class="kv-key">Session</span><span class="kv-val mono">${esc(shortHash(state.activeSessionId, 14))}</span>
-            </div>
-          </div>
-
-          <div class="section-sep">
-            <span class="eyebrow mb-sm">QUICK OPERATIONAL QUERIES</span>
-            <div class="stack-xs">
-              <button type="button" class="btn btn-sm btn-ghost" data-quick-prompt="List currently available capabilities and explain what operations are permitted under current policy.">Inspect available capabilities</button>
-              <button type="button" class="btn btn-sm btn-ghost" data-quick-prompt="Summarize active objectives, pending approvals, and recent audit events.">Operational status summary</button>
-              <button type="button" class="btn btn-sm btn-ghost" id="btn-intel-new-obj">Open Structured Objective Builder →</button>
+              <span class="kv-key">Isolation</span><span class="kv-val mono">${airgap ? "Airgap" : "Hybrid"}</span>
+              <span class="kv-key">Engine</span><span class="kv-val mono">${cog.enabled ? esc(cog.model || "local") : "Zero-LLM"}</span>
+              <span class="kv-key">Skills</span><span class="kv-val mono">${state.skills.length}</span>
             </div>
           </div>
         </div>
@@ -1106,113 +1103,62 @@ function renderIntelligence() {
 function bindIntelligenceEvents() {
   $("btn-new-session")?.addEventListener("click", async () => {
     try {
-      const resp = await apiPost("/api/intelligence/sessions/create", { title: `Ops Session ${new Date().toLocaleTimeString()}` });
-      const s = resp?.session;
-      if (s?.session_id) {
-        state.sessions.unshift(s);
-        await loadSession(s.session_id);
-        renderCurrentView();
-      }
+      const resp = await apiPost("/api/intelligence/sessions/create", { title: `Session ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` });
+      if (resp?.session?.session_id) { state.sessions.unshift(resp.session); await loadSession(resp.session.session_id); renderCurrentView(); }
     } catch (e) { showToast(e.message, "error"); }
   });
   document.querySelectorAll("[data-load-session]").forEach((b) => {
     b.addEventListener("click", async () => { await loadSession(b.dataset.loadSession); renderCurrentView(); });
   });
-  document.querySelectorAll("[data-quick-prompt]").forEach((b) => {
-    b.addEventListener("click", () => { $("intel-input").value = b.dataset.quickPrompt; $("intel-input").focus(); });
-  });
-  $("btn-intel-new-obj")?.addEventListener("click", () => openNewObjectiveModal());
   $("intel-form")?.addEventListener("submit", async (e) => {
     e.preventDefault();
     const msg = $("intel-input").value.trim();
     if (!msg) return;
     try {
       if (!state.activeSessionId) {
-        const created = await apiPost("/api/intelligence/sessions/create", { title: msg.slice(0, 42) });
-        if (created?.session?.session_id) {
-          state.sessions.unshift(created.session);
-          state.activeSessionId = created.session.session_id;
-        }
+        const created = await apiPost("/api/intelligence/sessions/create", { title: msg.slice(0, 38) });
+        if (created?.session?.session_id) { state.sessions.unshift(created.session); state.activeSessionId = created.session.session_id; }
       }
-      const resp = await apiPost("/api/intelligence/converse", {
-        session_id: state.activeSessionId,
-        message: msg,
-        plan_mode: $("intel-plan-mode").value,
+      state.lastConverseResp = await apiPost("/api/intelligence/converse", {
+        session_id: state.activeSessionId, message: msg, plan_mode: $("intel-plan-mode").value,
       });
-      state.lastConverseResp = resp;
       $("intel-input").value = "";
       await loadSession(state.activeSessionId);
       await syncCoreState();
       renderCurrentView();
-    } catch (err) {
-      showToast(`Intelligence RPC: ${err.message}`, "error");
-    }
+    } catch (err) { showToast(err.message, "error"); }
   });
-  $("btn-approve-plan")?.addEventListener("click", async (e) => resolveIntelPlan(e.target.dataset.planId, true));
-  $("btn-reject-plan")?.addEventListener("click", async (e) => resolveIntelPlan(e.target.dataset.planId, false));
+  $("btn-approve-plan")?.addEventListener("click", (e) => resolveIntelPlan(e.target.dataset.planId, true));
+  $("btn-reject-plan")?.addEventListener("click", (e) => resolveIntelPlan(e.target.dataset.planId, false));
 }
 
 async function resolveIntelPlan(planId, approved) {
   try {
-    state.lastConverseResp = await apiPost("/api/intelligence/resolve-plan", {
-      session_id: state.activeSessionId, plan_id: planId, approved,
-    });
-    showToast(approved ? "PlanGate approved & executed." : "PlanGate rejected.", "ok");
+    state.lastConverseResp = await apiPost("/api/intelligence/resolve-plan", { session_id: state.activeSessionId, plan_id: planId, approved });
+    showToast(approved ? "Plan approved." : "Plan rejected.", "ok");
     await loadSession(state.activeSessionId);
     await syncCoreState();
     renderCurrentView();
   } catch (e) { showToast(e.message, "error"); }
 }
 
-// ---------- 5. SECURITY OPERATIONS (Vertical-aware, Zero Fabricated Alerts) ----------
+// ---------- 5. SECURITY OPERATIONS ----------
 function renderSecOps() {
-  const secSkills = state.skills.filter((s) => /sec|tls|audit|guard|iam|net|vuln|cert/i.test(s.name || ""));
   const securityAudit = state.auditEntries.filter((e) => /policy|deny|revoke|approval|break_glass|skill/i.test(e.kind || ""));
   return `
-    <section class="kpi-grid">
-      <div class="kpi-card accent-copper">
-        <span class="kpi-label">Active Vertical</span>
-        <div class="kpi-value">${esc((state.health?.vertical_id || "secops").toUpperCase())}</div>
-        <span class="kpi-sub">Vertical-scoped capabilities &amp; playbooks</span>
-      </div>
-      <div class="kpi-card accent-emerald">
-        <span class="kpi-label">Verified Security Skills</span>
-        <div class="kpi-value">${secSkills.length} / ${state.skills.length}</div>
-        <span class="kpi-sub">Signed WASM capabilities loaded</span>
-      </div>
-      <div class="kpi-card accent-sapphire">
-        <span class="kpi-label">Offline Playbooks (FTS5)</span>
-        <div class="kpi-value">${state.playbooks.length}</div>
-        <span class="kpi-sub">Verified operational runbooks</span>
-      </div>
-      <div class="kpi-card accent-amber">
-        <span class="kpi-label">Policy &amp; Authority Events</span>
-        <div class="kpi-value">${securityAudit.length}</div>
-        <span class="kpi-sub">Recorded in Ed25519 Audit Ledger</span>
-      </div>
-    </section>
-
     <div class="grid-even">
       <section class="panel">
         <div class="panel-header">
-          <h3>Verified Offline Playbooks</h3>
+          <h3>Offline Playbooks</h3>
           <div class="toolbar-group">
-            <input id="pb-search" type="text" placeholder="Search runbooks..." class="w-sm">
+            <input id="pb-search" type="text" placeholder="Search..." class="w-xs">
             <button id="btn-pb-search" class="btn btn-sm btn-ghost">Search</button>
           </div>
         </div>
         <div class="panel-body">
-          ${state.playbooks.length === 0 ? `
-            <div class="empty-state">
-              <strong>No verified playbooks match</strong>
-              Promote resolved sessions via CLI/TUI (<code>/promote</code>) to index runbooks offline.
-            </div>
-          ` : state.playbooks.map((pb) => `
+          ${state.playbooks.length === 0 ? `<div class="empty-state"><strong>No playbooks indexed</strong>Promote resolved sessions to build verified offline runbooks.</div>` : state.playbooks.map((pb) => `
             <div class="pad-row">
-              <div class="row-between">
-                <strong>${esc(pb.title)}</strong>
-                <span class="mono muted">${esc(shortHash(pb.playbook_id, 12))}</span>
-              </div>
+              <div class="row-between"><strong>${esc(pb.title)}</strong><span class="mono muted fs-xs">${esc(shortHash(pb.playbook_id, 10))}</span></div>
               <div class="secondary fs-sm mt-xs">${esc(pb.resolution || "")}</div>
             </div>
           `).join("")}
@@ -1220,20 +1166,19 @@ function renderSecOps() {
       </section>
 
       <section class="panel">
-        <div class="panel-header"><h3>Security Authority &amp; Integration Posture</h3></div>
+        <div class="panel-header"><h3>Security Authority Events</h3></div>
         <div class="panel-body">
-          <p class="secondary mt-0 fs-md">
-            Vraxter does not fabricate SIEM alerts or compliance scores. External AWS, GCP, SIEM, EDR, or OT findings enter exclusively through verified Operational Skills and persisted EvidenceBundles.
-          </p>
-          <div class="timeline">
-            ${securityAudit.slice(0, 8).map((e) => `
-              <div class="timeline-item">
-                <span class="timeline-seq">#${e.seq}</span>
-                <div class="timeline-body"><strong>${esc(e.kind)}</strong><span>${esc(e.summary)}</span></div>
-                <span class="mono muted">${fmtTime(e.timestamp)}</span>
-              </div>
-            `).join("") || `<div class="muted">No security policy escalations recorded in recent audit entries.</div>`}
-          </div>
+          ${securityAudit.length === 0 ? `<div class="empty-state"><strong>No policy escalations recorded</strong>External findings arrive only via verified Operational Skills.</div>` : `
+            <div class="timeline">
+              ${securityAudit.slice(0, 8).map((e) => `
+                <div class="timeline-item">
+                  <span class="timeline-seq">#${e.seq}</span>
+                  <div class="timeline-body"><strong>${esc(e.kind)}</strong><span>${esc(e.summary)}</span></div>
+                  <span class="mono muted fs-2xs">${fmtTime(e.timestamp)}</span>
+                </div>
+              `).join("")}
+            </div>
+          `}
         </div>
       </section>
     </div>
@@ -1243,52 +1188,43 @@ function renderSecOps() {
 function bindSecOpsEvents() {
   $("btn-pb-search")?.addEventListener("click", async () => {
     try {
-      const q = $("pb-search").value.trim();
-      const resp = await apiGet(`/api/intelligence/playbooks?q=${encodeURIComponent(q)}`);
+      const resp = await apiGet(`/api/intelligence/playbooks?q=${encodeURIComponent($("pb-search").value.trim())}`);
       state.playbooks = resp?.playbooks || [];
       renderCurrentView();
     } catch (e) { showToast(e.message, "error"); }
   });
 }
 
-// ---------- 6. INFRASTRUCTURE & TOPOLOGY ----------
+// ---------- 6. INFRASTRUCTURE ----------
 function renderInfrastructure() {
   const h = state.health || {};
   const av = state.auditVerify || {};
-  const br = state.blastRadius;
   return `
     <div class="grid-even">
       <section class="panel">
-        <div class="panel-header"><h3>Local Trust Kernel Node</h3>${statusPill(h.running !== false ? "healthy" : "error")}</div>
+        <div class="panel-header"><h3>Local Node</h3>${statusPill(h.running !== false ? "healthy" : "error")}</div>
         <div class="panel-body">
           <div class="kv-grid">
-            <span class="kv-key">Transport</span><span class="kv-val mono">gRPC over UDS / mTLS 1.3 (Zero Disk BFF)</span>
-            <span class="kv-key">Tenant / Vertical</span><span class="kv-val mono">${esc(h.tenant_id || "default")} / ${esc(h.vertical_id || "secops")}</span>
-            <span class="kv-key">Airgap Posture</span><span class="kv-val">${statusPill(h.airgap_mode ? "verified" : "pending")} <span class="mono">${h.airgap_mode ? "STRICT OFFLINE" : "HYBRID"}</span></span>
-            <span class="kv-key">WASM Sandbox</span><span class="kv-val mono">Wazero (Fuel + Linear Memory + QuotaFS)</span>
-            <span class="kv-key">Audit Ledger</span><span class="kv-val mono">#${av.last_seq || h.audit_entries || 0} · Dual-Sink ${av.dual_sink_consistent !== false ? "CONSISTENT" : "DRIFT"}</span>
-            <span class="kv-key">Cognitive Circuit</span><span class="kv-val">${statusPill(h.cognitive_circuit || "closed")}</span>
-            <span class="kv-key">Telemetry Stream</span><span class="kv-val">${statusPill(state.sseConnected ? "verified" : "pending")} <span class="mono">SSE /api/events/stream</span></span>
+            <span class="kv-key">Scope</span><span class="kv-val mono">${esc(h.tenant_id || "default")} / ${esc(h.vertical_id || "secops")}</span>
+            <span class="kv-key">Isolation</span><span class="kv-val mono">${h.airgap_mode ? "Strict Offline Airgap" : "Hybrid"}</span>
+            <span class="kv-key">Audit Chain</span><span class="kv-val mono">#${av.last_seq || h.audit_entries || 0} · ${av.dual_sink_consistent !== false ? "Consistent" : "Drift"}</span>
+            <span class="kv-key">Circuit</span><span class="kv-val">${statusPill(h.cognitive_circuit || "closed")}</span>
+            <span class="kv-key">Transport</span><span class="kv-val mono">gRPC UDS / mTLS 1.3</span>
           </div>
         </div>
       </section>
 
       <section class="panel">
         <div class="panel-header">
-          <h3>Topology Blast Radius Query</h3>
+          <h3>Topology Blast Radius</h3>
           <div class="toolbar-group">
-            <input id="topo-root" type="text" value="edge-gw-01" placeholder="Root node ID" class="w-xs">
+            <input id="topo-root" type="text" value="edge-gw-01" placeholder="Root node" class="w-xs">
             <input id="topo-depth" type="number" value="3" min="1" max="8" class="w-num">
-            <button id="btn-topo-query" class="btn btn-sm btn-copper">Query BFS</button>
+            <button id="btn-topo-query" class="btn btn-sm btn-copper">Query</button>
           </div>
         </div>
         <div class="panel-body">
-          ${!br ? `
-            <div class="empty-state">
-              <strong>Query TopologyStore Blast Radius</strong>
-              Enter a root asset node ID to inspect live reachability edges and drift state via <code>TopologyService.QueryBlastRadius</code>.
-            </div>
-          ` : renderTopologyGraph(br)}
+          ${!state.blastRadius ? `<div class="empty-state"><strong>Query TopologyStore</strong>Inspect BFS reachability and asset drift from any root node.</div>` : renderTopologyGraph(state.blastRadius)}
         </div>
       </section>
     </div>
@@ -1296,154 +1232,46 @@ function renderInfrastructure() {
 }
 
 function renderTopologyGraph(br) {
-  const nodes = br.nodes || [];
-  const edges = br.edges || [];
-  if (nodes.length === 0) return `<div class="muted">No topology nodes found for root <code>${esc(br.root_node_id)}</code>.</div>`;
-  const r = 82, cx = 240, cy = 115;
-  const pos = {};
+  const nodes = br.nodes || [], edges = br.edges || [];
+  if (nodes.length === 0) return `<div class="muted fs-sm">No nodes found for <code>${esc(br.root_node_id)}</code>.</div>`;
+  const r = 78, cx = 230, cy = 110, pos = {};
   nodes.forEach((n, i) => {
     if (i === 0) pos[n.node_id] = { x: cx, y: cy };
     else {
       const ang = ((i - 1) / Math.max(nodes.length - 1, 1)) * Math.PI * 2;
-      pos[n.node_id] = { x: cx + Math.cos(ang) * r * 1.45, y: cy + Math.sin(ang) * r };
+      pos[n.node_id] = { x: cx + Math.cos(ang) * r * 1.4, y: cy + Math.sin(ang) * r };
     }
   });
   const edgesSVG = edges.map((e) => {
     const a = pos[e.src_node_id], b = pos[e.dst_node_id];
-    if (!a || !b) return "";
-    return `<line x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}" stroke="var(--accent-sapphire)" stroke-width="1.5" stroke-opacity="0.7" />`;
+    return a && b ? `<line x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}" stroke="var(--accent-sapphire)" stroke-width="1.4" stroke-opacity="0.65" />` : "";
   }).join("");
   const nodesSVG = nodes.map((n) => {
-    const p = pos[n.node_id];
-    const col = n.drifted ? "var(--led-amber)" : "var(--led-emerald)";
-    return `<g transform="translate(${p.x},${p.y})"><circle r="14" fill="var(--bg-panel)" stroke="${col}" stroke-width="2" /><text y="26" text-anchor="middle" fill="var(--text-primary)" font-family="var(--font-mono)" font-size="10">${esc(n.node_id)}</text></g>`;
+    const p = pos[n.node_id], col = n.drifted ? "var(--led-amber)" : "var(--led-emerald)";
+    return `<g transform="translate(${p.x},${p.y})"><circle r="13" fill="var(--bg-panel)" stroke="${col}" stroke-width="1.8" /><text y="25" text-anchor="middle" fill="var(--text-primary)" font-family="var(--font-mono)" font-size="10">${esc(n.node_id)}</text></g>`;
   }).join("");
-  return `
-    <div class="dag-canvas"><svg width="480" height="230" viewBox="0 0 480 230">${edgesSVG}${nodesSVG}</svg></div>
-    <div class="mono muted fs-xs mt-sm">Root: ${esc(br.root_node_id)} · ${nodes.length} nodes · ${edges.length} edges</div>
-  `;
+  return `<div class="dag-canvas"><svg width="460" height="220" viewBox="0 0 460 220">${edgesSVG}${nodesSVG}</svg></div>`;
 }
 
 function bindInfrastructureEvents() {
   $("btn-topo-query")?.addEventListener("click", async () => {
     const root = $("topo-root").value.trim();
-    const depth = $("topo-depth").value || 3;
     if (!root) return;
     try {
-      state.blastRadius = await apiGet(`/api/topology/blast?root=${encodeURIComponent(root)}&depth=${encodeURIComponent(depth)}`);
+      state.blastRadius = await apiGet(`/api/topology/blast?root=${encodeURIComponent(root)}&depth=${encodeURIComponent($("topo-depth").value || 3)}`);
       renderCurrentView();
-    } catch (e) { showToast(`Topology query: ${e.message}`, "error"); }
+    } catch (e) { showToast(e.message, "error"); }
   });
 }
 
-// ---------- 7. CAPABILITIES & SKILLS ----------
-function renderCapabilities() {
-  const caps = state.capabilities;
-  const skills = state.skills;
-  return `
-    <section class="panel mb-lg">
-      <div class="panel-header">
-        <h3>CapabilityRegistry (${caps.length})</h3>
-        <span class="mono muted">Installed &amp; verified — execution always governed by PolicyGate</span>
-      </div>
-      <div class="panel-body-flush table-wrap">
-        ${caps.length === 0 ? `<div class="empty-state"><strong>No capabilities discovered</strong>Load signed WASM skills into your node's skills directory.</div>` : `
-          <table class="data-table">
-            <thead><tr><th>Capability ID</th><th>Provider</th><th>Trust Tier</th><th>Mode</th><th>Risk Class</th><th>Action</th></tr></thead>
-            <tbody>
-              ${caps.map((c) => `
-                <tr>
-                  <td class="mono"><strong>${esc(c.capability_id)}</strong></td>
-                  <td class="mono">${esc(c.provider_name)}@${esc(c.provider_version || "1.0.0")}</td>
-                  <td><span class="pill pill-copper">${esc(c.trust_tier || "signed")}</span></td>
-                  <td><span class="pill ${c.read_only ? "pill-sapphire" : "pill-amber"}">${c.read_only ? "READ-ONLY" : "MUTATING"}</span></td>
-                  <td class="mono">${esc(c.risk_class || "low")}</td>
-                  <td><button class="btn btn-sm btn-copper" data-exec-skill="${esc(c.provider_name || c.capability_id)}">Inspect / Run</button></td>
-                </tr>
-              `).join("")}
-            </tbody>
-          </table>
-        `}
-      </div>
-    </section>
-
-    <section class="panel">
-      <div class="panel-header"><h3>Loaded WASM Skills (${skills.length})</h3></div>
-      <div class="panel-body-flush table-wrap">
-        ${skills.length === 0 ? `<div class="empty-state"><strong>No signed WASM bundles loaded</strong></div>` : `
-          <table class="data-table">
-            <thead><tr><th>Skill Name</th><th>Version</th><th>Trust Tier</th><th>WASM SHA-256</th><th>Action</th></tr></thead>
-            <tbody>
-              ${skills.map((s) => `
-                <tr>
-                  <td class="mono"><strong>${esc(s.name)}</strong></td>
-                  <td class="mono">${esc(s.version || "—")}</td>
-                  <td><span class="pill pill-emerald">${esc(s.trust_tier || "verified")}</span></td>
-                  <td class="mono muted">${esc(shortHash(s.wasm_sha256, 28))}</td>
-                  <td><button class="btn btn-sm btn-ghost" data-exec-skill="${esc(s.name)}">Execute (Zero LLM)</button></td>
-                </tr>
-              `).join("")}
-            </tbody>
-          </table>
-        `}
-      </div>
-    </section>
-  `;
-}
-
-function bindCapabilitiesEvents() {
-  document.querySelectorAll("[data-exec-skill]").forEach((b) => {
-    b.addEventListener("click", () => openSkillDrawer(b.dataset.execSkill));
-  });
-}
-
-async function openSkillDrawer(skillName) {
-  let info = null;
-  try {
-    const resp = await apiGet(`/api/skills/inspect?name=${encodeURIComponent(skillName)}`);
-    info = resp?.skill || resp;
-  } catch {}
-  openDrawer("WASM SKILL & DIRECT EXECUTION", skillName, `
-    <div class="kv-grid">
-      <span class="kv-key">Skill Name</span><span class="kv-val mono">${esc(skillName)}</span>
-      <span class="kv-key">Version</span><span class="kv-val mono">${esc(info?.version || "—")}</span>
-      <span class="kv-key">Trust Tier</span><span class="kv-val">${statusPill(info?.trust_tier || "verified")}</span>
-      <span class="kv-key">WASM SHA-256</span><span class="kv-val mono">${esc(info?.wasm_sha256 || "—")}</span>
-    </div>
-    <div class="section-sep">
-      <span class="eyebrow mb-xs">DIRECT EXECUTION (UNIFIED OBJECTIVE PIPELINE · ZERO LLM)</span>
-      <label class="field mb-sm">
-        <span>Input JSON Payload</span>
-        <textarea id="drawer-skill-input" rows="5" class="mono">{}</textarea>
-      </label>
-      <button id="drawer-run-skill" class="btn btn-copper btn-block">Execute Skill in Wazero Sandbox</button>
-    </div>
-    <div id="drawer-skill-out"></div>
-  `);
-  $("drawer-run-skill").onclick = async () => {
-    try {
-      const parsed = JSON.parse($("drawer-skill-input").value || "{}");
-      const res = await apiPost("/api/skills/execute", { skill_name: skillName, input: parsed });
-      $("drawer-skill-out").innerHTML = `
-        <span class="eyebrow mb-xs text-emerald">EXECUTION RESULT</span>
-        <pre class="code-block">${esc(prettyJSON(res))}</pre>
-      `;
-      showToast(`Skill ${skillName} executed & recorded as Objective.`, "ok");
-      await syncCoreState();
-      renderCurrentView();
-    } catch (e) {
-      $("drawer-skill-out").innerHTML = `<div class="inline-error">${esc(e.message)}</div>`;
-    }
-  };
-}
-
-// ---------- 8. EVIDENCE & AUDIT ----------
+// ---------- 7. EVIDENCE & AUDIT (Clean 2-Tab View) ----------
 async function openEvidenceForObjective(id) {
   state.selectedObjectiveId = id;
+  state.evidenceTab = "explorer";
   try {
     state.evidenceBundle = await apiGet(`/api/evidence/export?objective_id=${encodeURIComponent(id)}`);
     state.evidenceVerify = null;
-  } catch (e) { showToast(`Evidence export failed: ${e.message}`, "error"); }
+  } catch (e) { showToast(e.message, "error"); }
   navigate("evidence");
 }
 
@@ -1451,65 +1279,50 @@ async function verifyEvidenceFor(id) {
   try {
     state.evidenceVerify = await apiPost("/api/evidence/verify", { objective_id: id });
     state.evidenceBundle = await apiGet(`/api/evidence/export?objective_id=${encodeURIComponent(id)}`);
-    showToast(state.evidenceVerify.signature_valid ? "Ed25519 signature & audit chain VERIFIED." : "Evidence verification FAILED!", state.evidenceVerify.signature_valid ? "ok" : "error");
+    showToast(state.evidenceVerify.signature_valid ? "Ed25519 signature & ledger verified." : "Verification failed.", state.evidenceVerify.signature_valid ? "ok" : "error");
   } catch (e) { showToast(e.message, "error"); }
 }
 
 function renderEvidenceCard(ev, objId) {
   if (!ev) {
-    return `
-      <section class="panel">
-        <div class="empty-state">
-          <strong>No EvidenceBundle loaded for this Objective</strong>
-          ${objId ? `<button class="btn btn-sm btn-copper mt-sm" data-export-ev="${esc(objId)}">Export &amp; Verify EvidenceBundle</button>` : ""}
-        </div>
-      </section>
-    `;
+    return `<section class="panel"><div class="empty-state"><strong>Select an Objective to inspect its signed EvidenceBundle</strong>${objId ? `<button class="btn btn-sm btn-copper mt-sm" data-export-ev="${esc(objId)}">Load Evidence</button>` : ""}</div></section>`;
   }
   const assurance = String(ev.assurance_level || "local_host_key");
-  const isAnchored = assurance === "externally_anchored";
   const ver = state.evidenceVerify && state.evidenceVerify.objective_id === ev.objective_id ? state.evidenceVerify : null;
 
   return `
-    <section class="panel mb-lg">
+    <section class="panel">
       <div class="panel-header">
-        <div>
-          <h3>EvidenceBundle: <span class="mono">${esc(shortHash(ev.bundle_id, 22))}</span></h3>
-          <span class="pill ${isAnchored ? "pill-emerald" : "pill-amber"} mt-xs">${esc(assurance)}</span>
+        <div class="row-gap">
+          <h3>Bundle <span class="mono">${esc(shortHash(ev.bundle_id, 18))}</span></h3>
+          <span class="pill ${assurance === "externally_anchored" ? "pill-emerald" : "pill-amber"}">${esc(assurance)}</span>
         </div>
         <div class="toolbar-group">
-          <button class="btn btn-sm ${state.evidenceViewMode === "executive" ? "btn-copper" : "btn-ghost"}" data-ev-mode="executive">Executive View</button>
-          <button class="btn btn-sm ${state.evidenceViewMode === "technical" ? "btn-copper" : "btn-ghost"}" data-ev-mode="technical">Technical View</button>
-          <button class="btn btn-sm btn-emerald" data-verify-ev="${esc(ev.objective_id)}">✓ Verify Evidence</button>
+          <button class="btn btn-sm ${state.evidenceViewMode === "executive" ? "btn-copper" : "btn-ghost"}" data-ev-mode="executive">Executive</button>
+          <button class="btn btn-sm ${state.evidenceViewMode === "technical" ? "btn-copper" : "btn-ghost"}" data-ev-mode="technical">Technical</button>
+          <button class="btn btn-sm btn-emerald" data-verify-ev="${esc(ev.objective_id)}">Verify</button>
         </div>
       </div>
       <div class="panel-body">
         ${ver ? `
           <div class="approval-card mb-md ${ver.signature_valid && ver.chain_valid ? "verdict-ok" : "verdict-err"}">
-            <strong>Cryptographic Verification Verdict: ${ver.signature_valid && ver.chain_valid ? "VERIFIED (Ed25519 + Dual-Sink Chain)" : "ATTENTION REQUIRED"}</strong>
-            <div class="mono muted fs-xs mt-xs">
-              Signature: ${ver.signature_valid ? "VALID" : "INVALID"} · Chain: ${ver.chain_valid ? "VALID" : "UNVERIFIED"} · Assurance: ${esc(ver.assurance_level)} · Audit Seq #${ver.audit_seq_range?.[0]}..#${ver.audit_seq_range?.[1]}
-            </div>
+            <strong>${ver.signature_valid && ver.chain_valid ? "Verified (Ed25519 + Dual-Sink Chain)" : "Verification Failed"}</strong>
+            <div class="mono muted fs-xs mt-xs">Audit #${ver.audit_seq_range?.[0]}..#${ver.audit_seq_range?.[1]} · ${esc(ver.assurance_level)}</div>
           </div>
         ` : ""}
-
         ${state.evidenceViewMode === "executive" ? `
           <div class="kv-grid">
             <span class="kv-key">Objective</span><span class="kv-val"><strong>${esc(ev.title)}</strong> — ${esc(ev.goal)}</span>
-            <span class="kv-key">Final Outcome</span><span class="kv-val">${statusPill(ev.final_status)} ${esc(ev.evaluation_summary || ev.failure_reason || "")}</span>
+            <span class="kv-key">Outcome</span><span class="kv-val">${statusPill(ev.final_status)} ${esc(ev.evaluation_summary || ev.failure_reason || "")}</span>
             <span class="kv-key">Requested By</span><span class="kv-val mono">${esc(ev.requested_by || "—")}</span>
-            <span class="kv-key">Approved By</span><span class="kv-val mono">${(ev.approved_by || []).join(", ") || "Auto-authorized by policy"}</span>
-            <span class="kv-key">Assurance Note</span><span class="kv-val secondary">${esc(ev.assurance_note || "")}</span>
-            <span class="kv-key">Generated At</span><span class="kv-val mono">${fmtTime(ev.generated_at)}</span>
+            <span class="kv-key">Generated</span><span class="kv-val mono">${fmtTime(ev.generated_at)}</span>
           </div>
         ` : `
           <div class="kv-grid mb-sm">
-            <span class="kv-key">Config Hash</span><span class="kv-val mono">${esc(ev.config_hash || "—")}</span>
             <span class="kv-key">Policy Hash</span><span class="kv-val mono">${esc(ev.policy_hash || "—")}</span>
-            <span class="kv-key">Exec Context Hash</span><span class="kv-val mono">${esc(ev.execution_context_hash || "—")}</span>
-            <span class="kv-key">Audit Seq Range</span><span class="kv-val mono">#${ev.audit_seq_from} → #${ev.audit_seq_to} (Head: ${esc(shortHash(ev.audit_head_hash, 24))})</span>
-            <span class="kv-key">Signer PubKey</span><span class="kv-val mono">${esc(ev.signer_pub_key || "—")}</span>
-            <span class="kv-key">Ed25519 Signature</span><span class="kv-val mono">${esc(shortHash(ev.signature, 48))}</span>
+            <span class="kv-key">Config Hash</span><span class="kv-val mono">${esc(ev.config_hash || "—")}</span>
+            <span class="kv-key">Signer PubKey</span><span class="kv-val mono">${esc(shortHash(ev.signer_pub_key, 32))}</span>
+            <span class="kv-key">Signature</span><span class="kv-val mono">${esc(shortHash(ev.signature, 32))}</span>
           </div>
           <pre class="code-block">${esc(prettyJSON(ev))}</pre>
         `}
@@ -1521,76 +1334,67 @@ function renderEvidenceCard(ev, objId) {
 function renderEvidence() {
   const av = state.auditVerify || {};
   return `
-    <div class="toolbar">
-      <div class="toolbar-group">
-        <select id="ev-obj-select" class="w-lg">
-          <option value="">-- Select Objective to export EvidenceBundle --</option>
-          ${state.objectives.map((o) => `<option value="${esc(o.objective_id)}" ${o.objective_id === state.evidenceBundle?.objective_id ? "selected" : ""}>${esc(o.title || o.objective_id)} [${esc(o.status)}]</option>`).join("")}
-        </select>
-        <button id="btn-ev-load" class="btn btn-sm btn-copper">Load Evidence</button>
-      </div>
-      <div class="toolbar-group">
-        <button id="btn-verify-chain" class="btn btn-sm btn-emerald">✓ Verify Ed25519 Ledger Chain</button>
-      </div>
+    <div class="tabs-bar">
+      <button class="tab-btn ${state.evidenceTab === "explorer" ? "active" : ""}" data-ev-tab="explorer">Evidence Explorer</button>
+      <button class="tab-btn ${state.evidenceTab === "ledger" ? "active" : ""}" data-ev-tab="ledger">Audit Ledger (#${av.last_seq || 0})</button>
     </div>
 
-    ${renderEvidenceCard(state.evidenceBundle, state.selectedObjectiveId)}
-
-    <section class="panel">
-      <div class="panel-header">
-        <div>
-          <h3>Forensic Audit Ledger</h3>
-          <span class="mono muted fs-xs">Checked: ${av.entries_checked || 0} · Valid: ${av.valid !== false ? "YES" : "NO"} · Dual-Sink: ${av.dual_sink_consistent !== false ? "CONSISTENT" : "DRIFT"}</span>
+    ${state.evidenceTab === "explorer" ? `
+      <div class="toolbar">
+        <div class="toolbar-group">
+          <select id="ev-obj-select" class="w-lg">
+            <option value="">Select Objective...</option>
+            ${state.objectives.map((o) => `<option value="${esc(o.objective_id)}" ${o.objective_id === state.evidenceBundle?.objective_id ? "selected" : ""}>${esc(o.title || o.objective_id)} [${esc(o.status)}]</option>`).join("")}
+          </select>
+          <button id="btn-ev-load" class="btn btn-sm btn-copper">Load</button>
         </div>
+      </div>
+      ${renderEvidenceCard(state.evidenceBundle, state.selectedObjectiveId)}
+    ` : `
+      <div class="toolbar">
         <div class="toolbar-group">
           <input id="audit-kind" type="text" value="${esc(state.auditKindFilter)}" placeholder="Filter by event kind..." class="w-md">
-          <button id="btn-audit-filter" class="btn btn-sm btn-ghost">Query Backend</button>
+          <button id="btn-audit-filter" class="btn btn-sm btn-ghost">Query</button>
         </div>
+        <button id="btn-verify-chain" class="btn btn-sm btn-emerald">Verify Chain</button>
       </div>
-      <div class="panel-body-flush table-wrap">
-        <table class="data-table">
-          <thead><tr><th>Seq</th><th>Kind</th><th>Principal</th><th>Summary</th><th>Timestamp</th></tr></thead>
-          <tbody>
-            ${state.auditEntries.map((e) => `
-              <tr>
-                <td class="mono">#${e.seq}</td>
-                <td class="mono"><span class="pill pill-sapphire">${esc(e.kind)}</span></td>
-                <td class="mono">${esc(e.principal_id || "kernel")}</td>
-                <td>${esc(e.summary)}</td>
-                <td class="mono muted">${fmtTime(e.timestamp)}</td>
-              </tr>
-            `).join("") || `<tr><td colspan="5" class="empty-state">No audit entries matched.</td></tr>`}
-          </tbody>
-        </table>
-      </div>
-    </section>
+      <section class="panel">
+        <div class="panel-body-flush table-wrap">
+          <table class="data-table">
+            <thead><tr><th>Seq</th><th>Kind</th><th>Principal</th><th>Summary</th><th>Time</th></tr></thead>
+            <tbody>
+              ${state.auditEntries.map((e) => `
+                <tr>
+                  <td class="mono muted">#${e.seq}</td>
+                  <td><span class="pill pill-sapphire">${esc(e.kind)}</span></td>
+                  <td class="mono muted">${esc(e.principal_id || "kernel")}</td>
+                  <td>${esc(e.summary)}</td>
+                  <td class="mono muted fs-xs">${fmtTime(e.timestamp)}</td>
+                </tr>
+              `).join("") || `<tr><td colspan="5" class="empty-state">No entries matched.</td></tr>`}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    `}
   `;
 }
 
 function bindEvidenceCardButtons() {
-  document.querySelectorAll("[data-ev-mode]").forEach((b) => {
-    b.addEventListener("click", () => { state.evidenceViewMode = b.dataset.evMode; renderCurrentView(); });
-  });
-  document.querySelectorAll("[data-verify-ev]").forEach((b) => {
-    b.addEventListener("click", async () => { await verifyEvidenceFor(b.dataset.verifyEv); renderCurrentView(); });
-  });
-  document.querySelectorAll("[data-export-ev]").forEach((b) => {
-    b.addEventListener("click", async () => { await verifyEvidenceFor(b.dataset.exportEv); renderCurrentView(); });
-  });
+  document.querySelectorAll("[data-ev-mode]").forEach((b) => { b.addEventListener("click", () => { state.evidenceViewMode = b.dataset.evMode; renderCurrentView(); }); });
+  document.querySelectorAll("[data-verify-ev]").forEach((b) => { b.addEventListener("click", async () => { await verifyEvidenceFor(b.dataset.verifyEv); renderCurrentView(); }); });
+  document.querySelectorAll("[data-export-ev]").forEach((b) => { b.addEventListener("click", async () => { await verifyEvidenceFor(b.dataset.exportEv); renderCurrentView(); }); });
 }
 
 function bindEvidenceEvents() {
+  document.querySelectorAll("[data-ev-tab]").forEach((b) => { b.addEventListener("click", () => { state.evidenceTab = b.dataset.evTab; renderCurrentView(); }); });
   bindEvidenceCardButtons();
-  $("btn-ev-load")?.addEventListener("click", async () => {
-    const id = $("ev-obj-select").value;
-    if (!id) return;
-    await openEvidenceForObjective(id);
-  });
+  $("btn-ev-load")?.addEventListener("click", async () => { const id = $("ev-obj-select").value; if (id) await openEvidenceForObjective(id); });
   $("btn-verify-chain")?.addEventListener("click", async () => {
     try {
       state.auditVerify = await apiGet("/api/audit/verify");
       updateChrome();
-      showToast(`Audit Ledger verified: ${state.auditVerify.entries_checked} entries checked (Dual-Sink OK).`, "ok");
+      showToast(`Verified ${state.auditVerify.entries_checked} entries (Dual-Sink OK).`, "ok");
       renderCurrentView();
     } catch (e) { showToast(e.message, "error"); }
   });
@@ -1604,101 +1408,157 @@ function bindEvidenceEvents() {
   });
 }
 
-// ---------- 9. GOVERNANCE (Pending Approvals + Revocations + Separated RBAC) ----------
-function renderGovernance() {
-  const bindings = state.config?.security?.rbac?.bindings || [];
+// ---------- 8. CAPABILITIES (Configuration Mode) ----------
+function renderCapabilities() {
+  const rows = state.capabilities.length > 0 ? state.capabilities.map((c) => ({
+    name: c.provider_name || c.capability_id,
+    id: c.capability_id,
+    version: c.provider_version || "1.0.0",
+    tier: c.trust_tier || "signed",
+    mode: c.read_only ? "READ-ONLY" : "MUTATING",
+    readOnly: !!c.read_only,
+  })) : state.skills.map((s) => ({
+    name: s.name, id: s.name, version: s.version || "1.0.0", tier: s.trust_tier || "verified", mode: "VERIFIED", readOnly: true,
+  }));
+
   return `
-    <div class="grid-2">
-      <section class="panel">
-        <div class="panel-header"><h3>Pending HITL Approvals (${state.approvals.length})</h3></div>
-        <div class="panel-body">
-          ${state.approvals.length === 0 ? `
-            <div class="empty-state"><strong>Approval inbox is clear</strong>Protected operations escalated by PolicyGate will appear here for structured authorization.</div>
-          ` : state.approvals.map((t) => `
-            <div class="approval-card">
-              <div class="row-between mb-xs">
-                <strong class="mono">${esc(t.approval_id)}</strong>
-                ${statusPill(t.state || "pending")}
-              </div>
-              <div class="kv-grid mb-sm">
-                <span class="kv-key">Skill / Action</span><span class="kv-val mono">${esc(t.skill_name || t.capability || "—")}</span>
-                <span class="kv-key">Requested By</span><span class="kv-val mono">${esc(t.requested_by || "—")}</span>
-                <span class="kv-key">Action Hash</span><span class="kv-val mono">${esc(shortHash(t.action_hash, 24))}</span>
-                <span class="kv-key">Rationale</span><span class="kv-val">${esc(t.rationale || t.reason || "—")}</span>
-              </div>
-              <button class="btn btn-sm btn-copper" data-inspect-approval="${esc(t.approval_id)}">Inspect Full Plan &amp; Decide</button>
-            </div>
-          `).join("")}
-        </div>
-      </section>
-
-      <section class="panel">
-        <div class="panel-header"><h3>Separated RBAC Authority</h3></div>
-        <div class="panel-body">
-          <p class="muted mt-0 fs-sm">Enforced exclusively in the Trust Kernel backend (<code>identity_admin</code>, <code>policy_admin</code>, <code>crypto_admin</code>).</p>
-          ${bindings.length === 0 ? `<div class="muted">UDS PeerCred / mTLS X.509 local mapping active.</div>` : `
-            <table class="data-table">
-              <thead><tr><th>Principal ID</th><th>Role</th></tr></thead>
-              <tbody>
-                ${bindings.map((b) => `<tr><td class="mono">${esc(b.principal_id)}</td><td>${rolePill(b.role)}</td></tr>`).join("")}
-              </tbody>
-            </table>
-          `}
-        </div>
-      </section>
-    </div>
-
     <section class="panel">
-      <div class="panel-header"><h3>Persistent Credential &amp; Principal Revocations (${state.revocations.length})</h3></div>
-      <div class="panel-body">
-        <form id="revoke-form" class="toolbar mb-md">
-          <div class="toolbar-group toolbar-wrap flex-1">
-            <select id="rev-kind" class="w-xs">
-              <option value="principal">principal</option>
-              <option value="cert_serial">cert_serial</option>
-              <option value="public_key">public_key</option>
-              <option value="session">session</option>
-            </select>
-            <input id="rev-subject" type="text" placeholder="Subject ID / serial / pubkey" class="w-md" required>
-            <input id="rev-reason" type="text" placeholder="Audit reason" class="rev-input-reason" required>
-            <button type="submit" class="btn btn-crimson">Revoke Immediately</button>
-          </div>
-        </form>
-        <div class="table-wrap">
+      <div class="panel-header"><h3>Registered Capabilities &amp; WASM Skills</h3><span class="mono muted fs-xs">${rows.length} loaded</span></div>
+      <div class="panel-body-flush table-wrap">
+        ${rows.length === 0 ? `<div class="empty-state"><strong>No signed WASM skills loaded</strong>Install verified bundles into your node's skills directory.</div>` : `
           <table class="data-table">
-            <thead><tr><th>Revocation ID</th><th>Kind</th><th>Subject</th><th>Revoked By</th><th>Reason</th><th>Timestamp</th></tr></thead>
+            <thead><tr><th>Capability</th><th>Version</th><th>Trust Tier</th><th>Mode</th><th>Action</th></tr></thead>
             <tbody>
-              ${state.revocations.map((r) => `
+              ${rows.map((r) => `
                 <tr>
-                  <td class="mono">${esc(shortHash(r.revocation_id, 14))}</td>
-                  <td><span class="pill pill-crimson">${esc(r.kind)}</span></td>
-                  <td class="mono"><strong>${esc(r.subject)}</strong></td>
-                  <td class="mono">${esc(r.revoked_by || "—")}</td>
-                  <td>${esc(r.reason || "—")}</td>
-                  <td class="mono muted">${fmtTime(r.revoked_at)}</td>
+                  <td class="mono"><strong>${esc(r.id)}</strong></td>
+                  <td class="mono muted">${esc(r.version)}</td>
+                  <td><span class="pill pill-copper">${esc(r.tier)}</span></td>
+                  <td><span class="pill ${r.readOnly ? "pill-sapphire" : "pill-amber"}">${esc(r.mode)}</span></td>
+                  <td><button class="btn btn-sm btn-ghost" data-exec-skill="${esc(r.name)}">Inspect</button></td>
                 </tr>
-              `).join("") || `<tr><td colspan="6" class="empty-state">No active revocations in SQLite store.</td></tr>`}
+              `).join("")}
             </tbody>
           </table>
-        </div>
+        `}
       </div>
     </section>
   `;
 }
 
+function bindCapabilitiesEvents() {
+  document.querySelectorAll("[data-exec-skill]").forEach((b) => { b.addEventListener("click", () => openSkillDrawer(b.dataset.execSkill)); });
+}
+
+async function openSkillDrawer(skillName) {
+  let info = null;
+  try { const resp = await apiGet(`/api/skills/inspect?name=${encodeURIComponent(skillName)}`); info = resp?.skill || resp; } catch {}
+  openDrawer("CAPABILITY", skillName, `
+    <div class="kv-grid">
+      <span class="kv-key">Skill</span><span class="kv-val mono">${esc(skillName)}</span>
+      <span class="kv-key">Version</span><span class="kv-val mono">${esc(info?.version || "—")}</span>
+      <span class="kv-key">Trust Tier</span><span class="kv-val">${statusPill(info?.trust_tier || "verified")}</span>
+      <span class="kv-key">WASM SHA-256</span><span class="kv-val mono">${esc(shortHash(info?.wasm_sha256, 36))}</span>
+    </div>
+    <div class="section-sep">
+      <span class="eyebrow mb-xs">TEST DIRECT EXECUTION (ZERO LLM)</span>
+      <label class="field mb-sm">
+        <span>Input JSON</span>
+        <textarea id="drawer-skill-input" rows="4" class="mono">{}</textarea>
+      </label>
+      <button id="drawer-run-skill" class="btn btn-copper btn-block">Execute in Wazero Sandbox</button>
+    </div>
+    <div id="drawer-skill-out"></div>
+  `);
+  $("drawer-run-skill").onclick = async () => {
+    try {
+      const res = await apiPost("/api/skills/execute", { skill_name: skillName, input: JSON.parse($("drawer-skill-input").value || "{}") });
+      $("drawer-skill-out").innerHTML = `<pre class="code-block">${esc(prettyJSON(res))}</pre>`;
+      showToast(`Executed ${skillName}.`, "ok");
+      await syncCoreState();
+    } catch (e) { $("drawer-skill-out").innerHTML = `<div class="inline-error">${esc(e.message)}</div>`; }
+  };
+}
+
+// ---------- 9. GOVERNANCE & RBAC (Clean 3-Tab View in Configuration Mode) ----------
+function renderGovernance() {
+  const bindings = state.config?.security?.rbac?.bindings || [];
+  return `
+    <div class="tabs-bar">
+      <button class="tab-btn ${state.govTab === "approvals" ? "active" : ""}" data-gov-tab="approvals">Pending Approvals (${state.approvals.length})</button>
+      <button class="tab-btn ${state.govTab === "revocations" ? "active" : ""}" data-gov-tab="revocations">Revocations (${state.revocations.length})</button>
+      <button class="tab-btn ${state.govTab === "rbac" ? "active" : ""}" data-gov-tab="rbac">RBAC Roles (${bindings.length})</button>
+    </div>
+
+    ${state.govTab === "approvals" ? `
+      <section class="panel">
+        <div class="panel-body">
+          ${state.approvals.length === 0 ? `<div class="empty-state"><strong>No pending approvals</strong>Protected operations escalated by PolicyGate appear here.</div>` : state.approvals.map((t) => `
+            <div class="approval-card">
+              <div class="row-between mb-xs"><strong class="mono">${esc(t.approval_id)}</strong>${statusPill(t.state || "pending")}</div>
+              <div class="secondary fs-sm mb-sm">${esc(t.skill_name || t.capability || "—")} · ${esc(t.rationale || t.reason || "—")}</div>
+              <button class="btn btn-sm btn-copper" data-inspect-approval="${esc(t.approval_id)}">Inspect &amp; Decide</button>
+            </div>
+          `).join("")}
+        </div>
+      </section>
+    ` : state.govTab === "revocations" ? `
+      <section class="panel">
+        <div class="panel-body">
+          <form id="revoke-form" class="toolbar mb-md">
+            <div class="toolbar-group toolbar-wrap flex-1">
+              <select id="rev-kind" class="w-xs">
+                <option value="principal">principal</option>
+                <option value="cert_serial">cert_serial</option>
+                <option value="public_key">public_key</option>
+                <option value="session">session</option>
+              </select>
+              <input id="rev-subject" type="text" placeholder="Subject ID" class="w-md" required>
+              <input id="rev-reason" type="text" placeholder="Audit reason" class="rev-input-reason" required>
+              <button type="submit" class="btn btn-crimson">Revoke</button>
+            </div>
+          </form>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead><tr><th>Kind</th><th>Subject</th><th>Revoked By</th><th>Reason</th><th>Time</th></tr></thead>
+              <tbody>
+                ${state.revocations.map((r) => `
+                  <tr>
+                    <td><span class="pill pill-crimson">${esc(r.kind)}</span></td>
+                    <td class="mono"><strong>${esc(r.subject)}</strong></td>
+                    <td class="mono muted">${esc(r.revoked_by || "—")}</td>
+                    <td>${esc(r.reason || "—")}</td>
+                    <td class="mono muted fs-xs">${fmtTime(r.revoked_at)}</td>
+                  </tr>
+                `).join("") || `<tr><td colspan="5" class="empty-state">No active revocations.</td></tr>`}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+    ` : `
+      <section class="panel">
+        <div class="panel-body-flush table-wrap">
+          ${bindings.length === 0 ? `<div class="empty-state"><strong>UDS PeerCred / mTLS X.509 local mapping active</strong></div>` : `
+            <table class="data-table">
+              <thead><tr><th>Principal</th><th>Separated Role</th></tr></thead>
+              <tbody>${bindings.map((b) => `<tr><td class="mono">${esc(b.principal_id)}</td><td>${rolePill(b.role)}</td></tr>`).join("")}</tbody>
+            </table>
+          `}
+        </div>
+      </section>
+    `}
+  `;
+}
+
 function bindGovernanceEvents() {
-  document.querySelectorAll("[data-inspect-approval]").forEach((b) => {
-    b.addEventListener("click", () => openApprovalDrawer(b.dataset.inspectApproval));
-  });
+  document.querySelectorAll("[data-gov-tab]").forEach((b) => { b.addEventListener("click", () => { state.govTab = b.dataset.govTab; renderCurrentView(); }); });
+  document.querySelectorAll("[data-inspect-approval]").forEach((b) => { b.addEventListener("click", () => openApprovalDrawer(b.dataset.inspectApproval)); });
   $("revoke-form")?.addEventListener("submit", async (e) => {
     e.preventDefault();
     try {
-      await apiPost("/api/admin/revoke", {
-        kind: $("rev-kind").value,
-        subject: $("rev-subject").value.trim(),
-        reason: $("rev-reason").value.trim(),
-      });
-      showToast("Revocation persisted & active streams closed.", "ok");
+      await apiPost("/api/admin/revoke", { kind: $("rev-kind").value, subject: $("rev-subject").value.trim(), reason: $("rev-reason").value.trim() });
+      showToast("Revocation persisted.", "ok");
       await syncCoreState();
       renderCurrentView();
     } catch (err) { showToast(err.message, "error"); }
@@ -1708,39 +1568,28 @@ function bindGovernanceEvents() {
 function openApprovalDrawer(approvalId) {
   const t = state.approvals.find((x) => x.approval_id === approvalId);
   if (!t) return;
-  openDrawer("HITL AUTHORIZATION DETAIL", t.approval_id, `
+  openDrawer("HITL AUTHORIZATION", t.approval_id, `
     <div class="kv-grid">
-      <span class="kv-key">Approval ID</span><span class="kv-val mono">${esc(t.approval_id)}</span>
-      <span class="kv-key">Nonce</span><span class="kv-val mono">${esc(t.nonce || "—")}</span>
-      <span class="kv-key">Skill / Capability</span><span class="kv-val mono">${esc(t.skill_name || t.capability || "—")}</span>
+      <span class="kv-key">Capability</span><span class="kv-val mono">${esc(t.skill_name || t.capability || "—")}</span>
       <span class="kv-key">Requested By</span><span class="kv-val mono">${esc(t.requested_by || "—")}</span>
-      <span class="kv-key">Action Hash</span><span class="kv-val mono">${esc(t.action_hash || "—")}</span>
+      <span class="kv-key">Action Hash</span><span class="kv-val mono">${esc(shortHash(t.action_hash, 32))}</span>
       <span class="kv-key">Rationale</span><span class="kv-val">${esc(t.rationale || t.reason || "—")}</span>
     </div>
-    <label class="field">
-      <span>Decision Justification</span>
-      <input id="apr-reason" type="text" value="Authorized via Operations Console">
-    </label>
-    <label class="field">
-      <span>Optional Offline-Signed Approval Object JSON (Keys never touch browser)</span>
-      <textarea id="apr-signed" rows="4" class="mono" placeholder='Leave empty for session auth or paste output of "vraxter approval sign"'></textarea>
-    </label>
+    <label class="field"><span>Reason</span><input id="apr-reason" type="text" value="Authorized via Operations Console"></label>
+    <label class="field"><span>Offline-Signed Approval JSON (Optional)</span><textarea id="apr-signed" rows="3" class="mono" placeholder="Output of vraxter approval sign"></textarea></label>
     <div class="row-gap">
-      <button id="apr-btn-approve" class="btn btn-emerald flex-1">✓ Approve Operation</button>
-      <button id="apr-btn-reject" class="btn btn-crimson flex-1">✕ Reject Operation</button>
+      <button id="apr-btn-approve" class="btn btn-emerald flex-1">Approve</button>
+      <button id="apr-btn-reject" class="btn btn-crimson flex-1">Reject</button>
     </div>
   `);
   const resolve = async (decision) => {
     try {
-      const body = {
-        approval_id: t.approval_id, nonce: t.nonce || "", decision,
-        reason: $("apr-reason").value.trim(),
-      };
+      const body = { approval_id: t.approval_id, nonce: t.nonce || "", decision, reason: $("apr-reason").value.trim() };
       const signedTxt = $("apr-signed").value.trim();
       if (signedTxt) body.signed_approval = JSON.parse(signedTxt);
       await apiPost("/api/operations/approvals/resolve", body);
       closeDrawer();
-      showToast(`Approval ${decision}d cleanly.`, "ok");
+      showToast(`Approval ${decision}d.`, "ok");
       await syncCoreState();
       renderCurrentView();
     } catch (e) { showToast(e.message, "error"); }
@@ -1749,14 +1598,20 @@ function openApprovalDrawer(approvalId) {
   $("apr-btn-reject").onclick = () => resolve("reject");
 }
 
-// ---------- 10. ADMINISTRATION (Config History, Diff, Rollback, Offline-Signed Proposal) ----------
+// ---------- 10. SYSTEM CONFIG / ADMINISTRATION (Clean 3-Tab Focused View) ----------
 function renderAdministration() {
   const vers = state.configHistory;
   return `
-    <div class="grid-2">
-      <section class="panel">
+    <div class="tabs-bar">
+      <button class="tab-btn ${state.adminTab === "versions" ? "active" : ""}" data-adm-tab="versions">Versions &amp; Diff (${vers.length})</button>
+      <button class="tab-btn ${state.adminTab === "proposal" ? "active" : ""}" data-adm-tab="proposal">Offline Signed Proposal</button>
+      <button class="tab-btn ${state.adminTab === "runtime" ? "active" : ""}" data-adm-tab="runtime">Runtime Snapshot</button>
+    </div>
+
+    ${state.adminTab === "versions" ? `
+      <section class="panel mb-lg">
         <div class="panel-header">
-          <h3>Canonical Config Versions (${vers.length})</h3>
+          <h3>Canonical Config History</h3>
           <div class="toolbar-group">
             <input id="diff-from" type="number" min="1" value="${Math.max((vers[0]?.version || 1) - 1, 1)}" class="w-num">
             <span class="muted">→</span>
@@ -1766,72 +1621,60 @@ function renderAdministration() {
         </div>
         <div class="panel-body-flush table-wrap">
           <table class="data-table">
-            <thead><tr><th>Ver</th><th>Author</th><th>Status</th><th>Config Hash</th><th>Reason</th><th>Action</th></tr></thead>
+            <thead><tr><th>Ver</th><th>Author</th><th>Status</th><th>Hash</th><th>Reason</th><th>Action</th></tr></thead>
             <tbody>
               ${vers.map((v) => `
                 <tr>
                   <td class="mono"><strong>v${v.version}</strong></td>
-                  <td class="mono">${esc(v.author || "—")}</td>
+                  <td class="mono muted">${esc(v.author || "—")}</td>
                   <td>${statusPill(v.validation_status || "valid")}</td>
                   <td class="mono muted">${esc(shortHash(v.config_hash, 14))}</td>
                   <td>${esc(v.reason || "—")}</td>
                   <td><button class="btn btn-sm btn-ghost" data-rollback-ver="${v.version}">Rollback</button></td>
                 </tr>
-              `).join("") || `<tr><td colspan="6" class="empty-state">No canonical config versions found.</td></tr>`}
+              `).join("") || `<tr><td colspan="6" class="empty-state">No config versions recorded.</td></tr>`}
             </tbody>
           </table>
         </div>
       </section>
-
+      ${state.configDiffs ? `
+        <section class="panel">
+          <div class="panel-header"><h3>Semantic Diff (${state.configDiffs.length} changes)</h3></div>
+          <div class="panel-body-flush table-wrap">
+            <table class="data-table">
+              <thead><tr><th>Change</th><th>Path</th><th>Before</th><th>After</th></tr></thead>
+              <tbody>
+                ${state.configDiffs.map((d) => `<tr><td><span class="pill pill-copper">${esc(d.change)}</span></td><td class="mono">${esc(d.path)}</td><td class="mono muted">${esc(d.before || "—")}</td><td class="mono">${esc(d.after || "—")}</td></tr>`).join("") || `<tr><td colspan="4" class="empty-state">No differences.</td></tr>`}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      ` : ""}
+    ` : state.adminTab === "proposal" ? `
       <section class="panel">
         <div class="panel-header"><h3>Apply Offline-Signed Config Proposal</h3></div>
         <div class="panel-body">
-          <p class="muted mt-0 fs-sm">
-            Production configs are never edited raw on disk. Prepare and sign off-host with <code>config_admin.key</code> (<code>vraxter config prepare &amp;&amp; sign-proposal</code>), then submit the signed JSON here.
-          </p>
+          <p class="muted mt-0 fs-sm">Sign off-host with <code>config_admin.key</code> (<code>vraxter config prepare &amp;&amp; sign-proposal</code>), then submit the verified JSON below.</p>
           <form id="proposal-form" class="stack-sm">
-            <textarea id="proposal-json" rows="6" class="mono" placeholder='Paste signed ConfigProposal JSON...'></textarea>
-            <button type="submit" class="btn btn-copper">Verify Signature &amp; Apply Proposal</button>
+            <textarea id="proposal-json" rows="8" class="mono" placeholder="Paste signed ConfigProposal JSON..."></textarea>
+            <div><button type="submit" class="btn btn-copper">Verify &amp; Apply Proposal</button></div>
           </form>
         </div>
       </section>
-    </div>
-
-    ${state.configDiffs ? `
-      <section class="panel mb-lg">
-        <div class="panel-header"><h3>Semantic Config Diff (${state.configDiffs.length} changes)</h3></div>
-        <div class="panel-body-flush table-wrap">
-          <table class="data-table">
-            <thead><tr><th>Change</th><th>Path</th><th>Before</th><th>After</th></tr></thead>
-            <tbody>
-              ${state.configDiffs.map((d) => `
-                <tr>
-                  <td><span class="pill pill-copper">${esc(d.change)}</span></td>
-                  <td class="mono">${esc(d.path)}</td>
-                  <td class="mono muted">${esc(d.before || "—")}</td>
-                  <td class="mono">${esc(d.after || "—")}</td>
-                </tr>
-              `).join("") || `<tr><td colspan="4" class="empty-state">No semantic differences between selected versions.</td></tr>`}
-            </tbody>
-          </table>
-        </div>
+    ` : `
+      <section class="panel">
+        <div class="panel-header"><h3>Active Runtime Configuration (Read-Only Sanitized)</h3></div>
+        <div class="panel-body"><pre class="code-block">${esc(prettyJSON(state.config || {}))}</pre></div>
       </section>
-    ` : ""}
-
-    <section class="panel">
-      <div class="panel-header"><h3>Active Runtime Configuration (Read-Only Sanitized View)</h3></div>
-      <div class="panel-body">
-        <pre class="code-block">${esc(prettyJSON(state.config || {}))}</pre>
-      </div>
-    </section>
+    `}
   `;
 }
 
 function bindAdministrationEvents() {
+  document.querySelectorAll("[data-adm-tab]").forEach((b) => { b.addEventListener("click", () => { state.adminTab = b.dataset.admTab; renderCurrentView(); }); });
   $("btn-cfg-diff")?.addEventListener("click", async () => {
-    const f = $("diff-from").value, t = $("diff-to").value;
     try {
-      state.configDiffs = await apiGet(`/api/admin/config/diff?from=${encodeURIComponent(f)}&to=${encodeURIComponent(t)}`) || [];
+      state.configDiffs = await apiGet(`/api/admin/config/diff?from=${encodeURIComponent($("diff-from").value)}&to=${encodeURIComponent($("diff-to").value)}`) || [];
       renderCurrentView();
     } catch (e) { showToast(e.message, "error"); }
   });
@@ -1839,8 +1682,8 @@ function bindAdministrationEvents() {
     b.addEventListener("click", async () => {
       const ver = Number(b.dataset.rollbackVer);
       try {
-        await apiPost("/api/admin/config/rollback", { target_version: ver, reason: `Rollback to v${ver} from Operations Console` });
-        showToast(`Rolled back canonical config to v${ver}.`, "ok");
+        await apiPost("/api/admin/config/rollback", { target_version: ver, reason: `Rollback to v${ver}` });
+        showToast(`Rolled back to v${ver}.`, "ok");
         await syncCoreState();
         renderCurrentView();
       } catch (e) { showToast(e.message, "error"); }
@@ -1849,10 +1692,10 @@ function bindAdministrationEvents() {
   $("proposal-form")?.addEventListener("submit", async (e) => {
     e.preventDefault();
     try {
-      const proposal = JSON.parse($("proposal-json").value);
-      await apiPost("/api/admin/config/apply-proposal", { proposal });
+      await apiPost("/api/admin/config/apply-proposal", { proposal: JSON.parse($("proposal-json").value) });
       $("proposal-json").value = "";
-      showToast("Offline-signed ConfigProposal verified & applied.", "ok");
+      showToast("Signed proposal applied.", "ok");
+      state.adminTab = "versions";
       await syncCoreState();
       renderCurrentView();
     } catch (err) { showToast(err.message, "error"); }
@@ -1869,11 +1712,10 @@ function openDrawer(eyebrow, title, bodyHTML) {
 function closeDrawer() { $("detail-drawer").classList.add("hidden"); }
 
 function openNewObjectiveModal() {
+  if (state.mode !== "operations") return;
   const sel = $("obj-skill-select");
   const list = state.skills.length > 0 ? state.skills.map((s) => s.name) : state.capabilities.map((c) => c.provider_name || c.capability_id);
-  sel.innerHTML = list.length > 0
-    ? list.map((n) => `<option value="${esc(n)}">${esc(n)}</option>`).join("")
-    : `<option value="">(no skills loaded — use custom DAG or planner)</option>`;
+  sel.innerHTML = list.length > 0 ? list.map((n) => `<option value="${esc(n)}">${esc(n)}</option>`).join("") : `<option value="">(no skills loaded)</option>`;
   $("obj-modal-error").classList.add("hidden");
   $("modal-objective").classList.remove("hidden");
 }
@@ -1885,18 +1727,20 @@ function updateObjectiveModalFields() {
   if (mode === "custom_dag" && $("obj-payload").value.trim() === "{}") {
     const sk = $("obj-skill-select").value || "my-skill";
     $("obj-payload").value = JSON.stringify({
-      nodes: [{ node_id: "step_1", name: sk, capability: sk, target: sk, action_kind: "wasm_skill", static_input: {} }]
+      nodes: [{ node_id: "step_1", name: sk, capability: sk, target: sk, action_kind: "wasm_skill", static_input: {} }],
     }, null, 2);
   }
 }
 
-// ---------- Bootstrap & Event Wiring ----------
+// ---------- Bootstrap ----------
 async function enterConsole(authData) {
   state.auth = authData;
   $("auth-gate").classList.add("hidden");
   $("console-shell").classList.remove("hidden");
+  $("btn-llm-fab").classList.remove("hidden");
   await syncCoreState();
   connectSSE();
+  setMode("operations");
   renderCurrentView();
 }
 
@@ -1930,7 +1774,7 @@ async function init() {
     await syncCoreState();
     if (state.selectedObjectiveId) await loadObjectiveDetail(state.selectedObjectiveId);
     renderCurrentView();
-    showToast("Synced with Trust Kernel over gRPC.", "ok");
+    showToast("Synced with Trust Kernel.", "ok");
   });
   $("btn-new-objective").addEventListener("click", () => openNewObjectiveModal());
   $("btn-close-drawer").addEventListener("click", () => closeDrawer());
@@ -1942,8 +1786,33 @@ async function init() {
   document.querySelectorAll(".nav-item[data-view]").forEach((b) => {
     b.addEventListener("click", () => navigate(b.dataset.view));
   });
-  document.querySelectorAll(".exp-btn").forEach((b) => {
-    b.addEventListener("click", () => setExperience(b.dataset.exp));
+  document.querySelectorAll(".mode-btn").forEach((b) => {
+    b.addEventListener("click", () => setMode(b.dataset.mode));
+  });
+
+  // Always-available Context-Aware LLM Popup wiring + Ctrl+K / Escape shortcuts
+  $("btn-llm-fab").addEventListener("click", () => (state.llmPopupOpen ? closeLLMPopup() : openLLMPopup()));
+  $("btn-llm-close").addEventListener("click", () => closeLLMPopup());
+  $("btn-llm-expand").addEventListener("click", () => {
+    closeLLMPopup();
+    if (state.mode === "operations") navigate("intelligence");
+  });
+  $("llm-popup-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const inp = $("llm-popup-input");
+    const txt = inp.value.trim();
+    if (!txt) return;
+    inp.value = "";
+    await sendLLMPopupPrompt(txt);
+  });
+  document.addEventListener("keydown", (e) => {
+    if (!state.auth) return;
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+      e.preventDefault();
+      state.llmPopupOpen ? closeLLMPopup() : openLLMPopup();
+    } else if (e.key === "Escape" && state.llmPopupOpen) {
+      closeLLMPopup();
+    }
   });
 
   $("obj-mode").addEventListener("change", updateObjectiveModalFields);
@@ -1953,38 +1822,28 @@ async function init() {
     errEl.classList.add("hidden");
     try {
       const mode = $("obj-mode").value;
-      const spec = {
-        title: $("obj-title").value.trim(),
-        goal: $("obj-goal").value.trim(),
-        termination_policy: $("obj-termination").value,
-      };
+      const spec = { title: $("obj-title").value.trim(), goal: $("obj-goal").value.trim(), termination_policy: $("obj-termination").value };
       const crit = $("obj-criterion").value.trim();
       if (crit) spec.acceptance_criteria = [{ id: "crit-1", description: crit }];
       if (mode === "skill_dag") {
         const skill = $("obj-skill-select").value;
-        if (!skill) throw new Error("Select a loaded skill or switch to Custom DAG / Planner mode.");
-        spec.initial_dag = {
-          nodes: [{ node_id: "step_1", name: skill, capability: skill, target: skill, action_kind: "wasm_skill", static_input: JSON.parse($("obj-payload").value || "{}") }],
-        };
+        if (!skill) throw new Error("Select a loaded skill or switch to Custom DAG / Planner.");
+        spec.initial_dag = { nodes: [{ node_id: "step_1", name: skill, capability: skill, target: skill, action_kind: "wasm_skill", static_input: JSON.parse($("obj-payload").value || "{}") }] };
       } else if (mode === "custom_dag") {
         spec.initial_dag = JSON.parse($("obj-payload").value);
       }
       const res = await apiPost("/api/operations/objectives/create", spec);
       $("modal-objective").classList.add("hidden");
-      showToast(`Objective created (${res?.objective?.status || "submitted"}).`, "ok");
+      showToast(`Objective submitted (${res?.objective?.status || "ok"}).`, "ok");
       await syncCoreState();
-      if (res?.objective?.objective_id) {
-        await openObjective(res.objective.objective_id);
-      } else {
-        navigate("objectives");
-      }
+      if (res?.objective?.objective_id) await openObjective(res.objective.objective_id);
+      else navigate("objectives");
     } catch (err) {
       errEl.textContent = err.message;
       errEl.classList.remove("hidden");
     }
   });
 
-  // Restore existing HttpOnly cookie session on page reload
   try {
     const me = await apiGet("/api/auth/me");
     if (me?.operator) await enterConsole(me);
