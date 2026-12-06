@@ -508,15 +508,25 @@ func sanitizeConfigLines(raw []byte) []byte {
 func runWebCommand(ctx context.Context, g GlobalOptions, paths NodePaths, args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("vraxter web", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	var listenAddr, token string
+	var listenAddr, token, hubURL, hubPub, authorPub string
 	var sessionTTL time.Duration
 	var secureCookies bool
 	fs.StringVar(&listenAddr, "listen", "127.0.0.1:8088", "HTTP listen address for Admin Web BFF")
 	fs.StringVar(&token, "token", "", "optional bootstrap login token (auto-generated CSPRNG if empty)")
 	fs.DurationVar(&sessionTTL, "session-ttl", 15*time.Minute, "web session TTL")
 	fs.BoolVar(&secureCookies, "secure-cookies", false, "set Secure flag on session cookies (enable behind TLS proxy)")
+	fs.StringVar(&hubURL, "hub-url", "", "Vraxter Hub registry URL (defaults to $VRAXTER_HUB_URL or official hub)")
+	fs.StringVar(&hubPub, "hub-pubkey", OfficialHubRootPubKeyHex, "pinned Vraxter Hub Ed25519 root public key hex")
+	fs.StringVar(&authorPub, "author-pubkey", OfficialAuthorPubKeyHex, "pinned skill author Ed25519 public key hex (or 'any')")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if strings.TrimSpace(hubURL) == "" {
+		if env := strings.TrimSpace(os.Getenv("VRAXTER_HUB_URL")); env != "" {
+			hubURL = env
+		} else {
+			hubURL = DefaultHubRegistryURL
+		}
 	}
 	conn, err := dialDaemon(g, paths)
 	if err != nil {
@@ -525,12 +535,15 @@ func runWebCommand(ctx context.Context, g GlobalOptions, paths NodePaths, args [
 	defer conn.Close()
 
 	bff, err := web.NewBFF(conn, web.Config{
-		TenantID:       g.Tenant,
-		VerticalID:     g.Vertical,
-		BootstrapToken: token,
-		SessionTTL:     sessionTTL,
-		SecureCookies:  secureCookies,
-		RPCTimeout:     g.Timeout,
+		TenantID:           g.Tenant,
+		VerticalID:         g.Vertical,
+		BootstrapToken:     token,
+		SessionTTL:         sessionTTL,
+		SecureCookies:      secureCookies,
+		RPCTimeout:         g.Timeout,
+		HubRegistryURL:     hubURL,
+		HubRootPubKeyHex:   hubPub,
+		HubAuthorPubKeyHex: authorPub,
 	})
 	if err != nil {
 		return err

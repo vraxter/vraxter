@@ -31,7 +31,7 @@ import (
 func TestBFF_StaticGuardrail_ZeroDirectDiskAccess(t *testing.T) {
 	fset := token.NewFileSet()
 	forbidden := []string{`"os"`, `"database/sql"`, `"github.com/vraxter/core/pkg/config"`, `"io/ioutil"`}
-	for _, file := range []string{"bff.go", "handlers_ops.go", "handlers_sse.go"} {
+	for _, file := range []string{"bff.go", "handlers_ops.go", "handlers_sse.go", "handlers_hub.go"} {
 		f, err := parser.ParseFile(fset, file, nil, parser.ImportsOnly)
 		if err != nil {
 			t.Fatalf("parse %s: %v", file, err)

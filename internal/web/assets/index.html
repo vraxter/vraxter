@@ -165,13 +165,13 @@
     <kbd>Ctrl K</kbd>
   </button>
 
-  <!-- Floating Context-Aware Intelligence Popup -->
-  <div id="llm-popup" class="llm-popup hidden" role="dialog" aria-label="Vraxter Context-Aware Intelligence">
+  <!-- Floating Context-Aware Vraxter Popup (Direct Zero-LLM + Cognitive LLM) -->
+  <div id="llm-popup" class="llm-popup hidden" role="dialog" aria-label="Ask Vraxter">
     <div class="llm-popup-header">
       <div class="llm-popup-title">
         <span class="brand-mark-sm">═(●)═</span>
         <div>
-          <strong>Vraxter Intelligence</strong>
+          <strong>Ask Vraxter</strong>
           <div id="llm-context-pill" class="llm-context-tag">Context: Overview</div>
         </div>
       </div>
@@ -180,16 +180,23 @@
         <button id="btn-llm-close" type="button" class="btn-icon" title="Close (Esc)">✕</button>
       </div>
     </div>
+    <div class="llm-popup-modebar">
+      <div class="mode-switch mode-switch-compact" role="tablist" aria-label="Execution route">
+        <button type="button" class="mode-btn active" data-popup-route="direct">Direct · Zero-LLM</button>
+        <button type="button" class="mode-btn" data-popup-route="llm">Cognitive · LLM</button>
+      </div>
+    </div>
     <div id="llm-popup-feed" class="llm-popup-feed"></div>
     <div id="llm-popup-suggestions" class="llm-popup-chips"></div>
     <form id="llm-popup-form" class="llm-popup-composer">
-      <textarea id="llm-popup-input" rows="2" placeholder="Ask about this view, investigate an item, or propose an action..."></textarea>
+      <textarea id="llm-popup-input" rows="2" placeholder="Run /status, /audit, /run <skill> {} (Zero-LLM) or switch to Cognitive LLM..."></textarea>
       <div class="row-between mt-xs">
-        <select id="llm-popup-mode" class="select-compact">
+        <select id="llm-popup-mode" class="select-compact hidden">
           <option value="plan_first">PlanGate: Review plan first</option>
           <option value="auto">PlanGate: Policy-governed auto</option>
         </select>
-        <button type="submit" class="btn btn-sm btn-copper">Send</button>
+        <span id="llm-popup-direct-hint" class="mono muted fs-2xs">Deterministic Trust Kernel · No LLM</span>
+        <button type="submit" class="btn btn-sm btn-copper">Execute</button>
       </div>
     </form>
   </div>

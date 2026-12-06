@@ -58,9 +58,14 @@ func (g GlobalOptions) resolveDialTarget(paths NodePaths) (udsPath, mtlsAddr str
 }
 
 func dialDaemon(g GlobalOptions, paths NodePaths) (*grpc.ClientConn, error) {
+	callOpts := grpc.WithDefaultCallOptions(
+		grpc.MaxCallRecvMsgSize(32<<20),
+		grpc.MaxCallSendMsgSize(32<<20),
+	)
 	uds, addr := g.resolveDialTarget(paths)
 	if uds != "" {
 		return grpc.NewClient("passthrough:///unix",
+			callOpts,
 			grpc.WithTransportCredentials(insecure.NewCredentials()),
 			grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
 				var d net.Dialer
@@ -93,7 +98,7 @@ func dialDaemon(g GlobalOptions, paths NodePaths) (*grpc.ClientConn, error) {
 		Certificates: []tls.Certificate{cert},
 		RootCAs:      pool,
 	})
-	return grpc.NewClient(addr, grpc.WithTransportCredentials(creds))
+	return grpc.NewClient(addr, callOpts, grpc.WithTransportCredentials(creds))
 }
 
 func isSocketAlive(sockPath string) bool {

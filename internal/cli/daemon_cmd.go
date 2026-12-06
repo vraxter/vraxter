@@ -242,6 +242,12 @@ func startNodeDaemon(ctx context.Context, d daemonConfig) (*runningNode, error) 
 			_ = node.Stop()
 			return nil, mapErr
 		}
+		if cfg.Transport.MaxRecvMsgBytes < 32<<20 {
+			cfg.Transport.MaxRecvMsgBytes = 32 << 20
+		}
+		if cfg.Transport.MaxSendMsgBytes < 32<<20 {
+			cfg.Transport.MaxSendMsgBytes = 32 << 20
+		}
 		srv, srvErr := k.NewGRPCServer(cfg.Transport, mappings)
 		if srvErr != nil {
 			_ = node.Stop()

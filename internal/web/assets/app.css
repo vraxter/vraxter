@@ -46,38 +46,38 @@
   --sidebar-w: 228px;
 }
 
-/* Calibrated Architectural Light Mode (Alabaster & Burnished Bronze) */
+/* Calibrated Soft Stone Light Mode (Warm Limestone & Burnished Bronze — Zero Harsh White) */
 [data-theme="light"] {
-  --bg-root: #EAE7E1;
-  --bg-canvas: #F4F2ED;
-  --bg-panel: #FAF9F6;
-  --bg-elevated: #EFECE6;
-  --bg-input: #FFFFFF;
-  --bg-code: #12151B;
-  --bg-approval: #FAF5EE;
+  --bg-root: #D3CFC7;
+  --bg-canvas: #DDDAD3;
+  --bg-panel: #E6E3DC;
+  --bg-elevated: #D9D5CD;
+  --bg-input: #ECEAE4;
+  --bg-code: #14171D;
+  --bg-approval: #E6DED2;
 
-  --border-subtle: rgba(18, 22, 30, 0.075);
-  --border-panel: rgba(18, 22, 30, 0.14);
-  --rim-light: inset 0 1px 0 rgba(255, 255, 255, 0.7);
+  --border-subtle: rgba(20, 24, 32, 0.09);
+  --border-panel: rgba(20, 24, 32, 0.16);
+  --rim-light: inset 0 1px 0 rgba(255, 253, 248, 0.45);
 
-  --copper-spec: #5E3422;
-  --copper-light: #8A4F36;
-  --copper-base: #94563B;
-  --copper-deep: #6E3C27;
-  --copper-hairline: rgba(148, 86, 59, 0.24);
-  --copper-hairline-strong: rgba(148, 86, 59, 0.45);
-  --copper-wash: rgba(148, 86, 59, 0.09);
-  --copper-sheen: linear-gradient(135deg, #A36348 0%, #8A4F36 100%);
-  --copper-solid: linear-gradient(135deg, #A36348 0%, #824830 100%);
+  --copper-spec: #562E1D;
+  --copper-light: #7F462E;
+  --copper-base: #8B4E34;
+  --copper-deep: #653622;
+  --copper-hairline: rgba(139, 78, 52, 0.28);
+  --copper-hairline-strong: rgba(139, 78, 52, 0.5);
+  --copper-wash: rgba(139, 78, 52, 0.11);
+  --copper-sheen: linear-gradient(135deg, #985A40 0%, #7B442D 100%);
+  --copper-solid: linear-gradient(135deg, #985A40 0%, #753E28 100%);
 
-  --accent-sapphire: #26599C;
-  --led-emerald: #17854B;
-  --led-amber: #A86A14;
-  --led-crimson: #C23535;
+  --accent-sapphire: #255594;
+  --led-emerald: #147944;
+  --led-amber: #9E6210;
+  --led-crimson: #B83030;
 
-  --text-primary: #14171D;
-  --text-secondary: #434852;
-  --text-muted: #6C717C;
+  --text-primary: #181B21;
+  --text-secondary: #3E434D;
+  --text-muted: #5F6470;
 }
 
 * { box-sizing: border-box; }
@@ -419,7 +419,7 @@ input:focus, select:focus, textarea:focus {
   border-bottom: 1px solid var(--border-subtle);
   background: rgba(9, 11, 14, 0.85);
 }
-[data-theme="light"] .topbar { background: rgba(250, 249, 246, 0.92); }
+[data-theme="light"] .topbar { background: rgba(221, 218, 211, 0.94); }
 .topbar-left { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .topbar-crumb { font-family: var(--font-mono); font-size: 10px; letter-spacing: 0.14em; color: var(--copper-light); }
 .topbar-sep { color: var(--border-panel); font-size: 13px; }
@@ -666,30 +666,74 @@ pre.code-block {
 .plan-ver-card { padding: 12px; border-radius: var(--radius-sm); border: 1px solid var(--border-subtle); background: var(--bg-elevated); cursor: pointer; }
 .plan-ver-card.selected { border-color: var(--copper-base); background: var(--copper-wash); }
 
-/* Intelligence 3-Pane Workspace */
-.intel-layout {
-  display: grid;
-  grid-template-columns: minmax(170px, 195px) minmax(0, 1fr) minmax(220px, 255px);
-  gap: 14px;
+/* Intelligence Workspace — 50% Width Chat + Stacked Collapsible Side Rail */
+.intel-shell {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
   height: calc(100vh - 118px);
   min-height: 500px;
-  width: 100%;
 }
-@media (max-width: 980px) { .intel-layout { grid-template-columns: 1fr; height: auto; } }
-.intel-col {
+.intel-stage {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  gap: 16px;
+  align-items: stretch;
+  justify-content: center;
+}
+.intel-chat-col {
+  flex: 0 1 52%;
+  min-width: 380px;
+  max-width: 780px;
+  display: flex;
+  flex-direction: column;
   background: var(--bg-panel);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
   box-shadow: var(--rim-light);
+  overflow: hidden;
+}
+.intel-rail {
+  flex: 0 0 320px;
+  min-width: 0;
   display: flex;
   flex-direction: column;
-  overflow: hidden;
-  min-width: 0;
+  gap: 12px;
+  overflow-y: auto;
 }
-.intel-col .panel-header > div { min-width: 0; overflow: hidden; }
-.intel-col .pill { max-width: 165px; overflow: hidden; text-overflow: ellipsis; }
-.intel-col .kv-grid { grid-template-columns: 92px minmax(0, 1fr); gap: 6px 8px; }
-.intel-col .btn { white-space: normal; text-align: left; }
+.intel-rail-sessions { max-height: 220px; flex-shrink: 0; }
+.intel-rail-context  { flex: 1; min-height: 180px; }
+@media (max-width: 980px) {
+  .intel-shell { height: auto; }
+  .intel-stage { flex-direction: column; }
+  .intel-chat-col { flex: 1 1 auto; min-width: 0; max-width: none; }
+  .intel-rail { flex: 1 1 auto; }
+}
+.intel-rail .kv-grid { grid-template-columns: 88px minmax(0, 1fr); gap: 6px 8px; }
+.intel-rail .pill { max-width: 170px; overflow: hidden; text-overflow: ellipsis; }
+
+.llm-popup-modebar {
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-root);
+}
+.mode-switch-compact .mode-btn { padding: 4px 6px; font-size: 10.5px; }
+
+/* Hub Skill Cards */
+.hub-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 14px; }
+.hub-card {
+  background: var(--bg-panel);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 15px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  box-shadow: var(--rim-light);
+}
+.hub-card-desc { font-size: 12px; color: var(--text-secondary); margin: 0; flex: 1; }
+.hub-card-foot { display: flex; justify-content: space-between; align-items: center; padding-top: 8px; border-top: 1px solid var(--border-subtle); }
 
 .chat-feed { flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
 .chat-turn { padding: 11px 14px; border-radius: var(--radius-sm); border-left: 2px solid var(--copper-hairline); background: var(--bg-elevated); }
@@ -778,7 +822,7 @@ pre.code-block {
   overflow: hidden;
 }
 [data-theme="light"] .llm-popup {
-  background: rgba(250, 249, 246, 0.96);
+  background: rgba(230, 227, 220, 0.97);
   box-shadow: 0 22px 54px rgba(18, 22, 30, 0.18);
 }
 .llm-popup-header {

@@ -219,7 +219,30 @@ func TestOperationsConsole_Assets_Tokens_SSE_AndAllNewEndpoints(t *testing.T) {
 		}
 	}
 
-	// 7. Server-Sent Events (/api/events/stream) emits live connected status header & event
+	// 7. Vraxter Hub integration endpoints (graceful offline/unconfigured handling + CSRF + bad-request guards)
+	if r := doGet("/api/hub/skills?q=tls"); r.Code != http.StatusOK || !strings.Contains(r.Body.String(), `"hub_web_url":"https://hub.vraxter.io"`) {
+		t.Fatalf("GET /api/hub/skills failed: %d %s", r.Code, r.Body.String())
+	}
+	if r := doPost("/api/hub/install", `{}`); r.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on empty hub install, got %d", r.Code)
+	}
+	if r := doPost("/api/hub/install", `{"name":"tls-cert-audit"}`); r.Code != http.StatusBadGateway {
+		t.Fatalf("expected 502 on unconfigured hub install, got %d %s", r.Code, r.Body.String())
+	}
+	// Configure an invalid hub pubkey to verify graceful error handling
+	bff.cfg.HubRegistryURL = "https://hub.vraxter.io/registry"
+	bff.cfg.HubRootPubKeyHex = "bad-hex"
+	if r := doGet("/api/hub/skills"); r.Code != http.StatusOK || !strings.Contains(r.Body.String(), `"available":false`) {
+		t.Fatalf("expected graceful unavailable response on bad hub key, got %d %s", r.Code, r.Body.String())
+	}
+	bff.cfg.HubRootPubKeyHex = "4468ee791ec402d63c4b60fc81d1bb2683657c4c400004033cb08194617cf3cc"
+	bff.cfg.HubAuthorPubKeyHex = "bad-author"
+	if r := doGet("/api/hub/skills"); r.Code != http.StatusOK || !strings.Contains(r.Body.String(), `"available":false`) {
+		t.Fatalf("expected graceful unavailable response on bad author key, got %d %s", r.Code, r.Body.String())
+	}
+	bff.cfg.HubRegistryURL = ""
+
+	// 8. Server-Sent Events (/api/events/stream) emits live connected status header & event
 	sseCtx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
 	sseReq := httptest.NewRequest(http.MethodGet, "/api/events/stream", nil).WithContext(sseCtx)

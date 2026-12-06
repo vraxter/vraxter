@@ -39,13 +39,16 @@ const (
 
 // Config configures the hardened gRPC-only Vraxter Operations Console BFF.
 type Config struct {
-	TenantID       string
-	VerticalID     string
-	BootstrapToken string
-	SessionTTL     time.Duration
-	SecureCookies  bool
-	RPCTimeout     time.Duration
-	Now            func() time.Time
+	TenantID           string
+	VerticalID         string
+	BootstrapToken     string
+	SessionTTL         time.Duration
+	SecureCookies      bool
+	RPCTimeout         time.Duration
+	Now                func() time.Time
+	HubRegistryURL     string
+	HubRootPubKeyHex   string
+	HubAuthorPubKeyHex string
 }
 
 type webSession struct {
@@ -211,11 +214,13 @@ func (b *BFF) registerRoutes() {
 	b.mux.HandleFunc("/api/intelligence/resolve-plan", b.requireAuth(true, b.handleResolvePlan))
 	b.mux.HandleFunc("/api/intelligence/playbooks", b.requireAuth(false, b.handleSearchPlaybooks))
 
-	// Capabilities & Skills
+	// Capabilities, Skills & Vraxter Hub Integration
 	b.mux.HandleFunc("/api/capabilities", b.requireAuth(false, b.handleListCapabilities))
 	b.mux.HandleFunc("/api/skills", b.requireAuth(false, b.handleListSkills))
 	b.mux.HandleFunc("/api/skills/inspect", b.requireAuth(false, b.handleInspectSkill))
 	b.mux.HandleFunc("/api/skills/execute", b.requireAuth(true, b.handleExecuteSkill))
+	b.mux.HandleFunc("/api/hub/skills", b.requireAuth(false, b.handleHubSearch))
+	b.mux.HandleFunc("/api/hub/install", b.requireAuth(true, b.handleHubInstall))
 
 	// Infrastructure & Topology
 	b.mux.HandleFunc("/api/health", b.requireAuth(false, b.handleHealth))

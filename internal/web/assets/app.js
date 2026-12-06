@@ -46,22 +46,31 @@ const state = {
   adminTab: "versions",       // versions | proposal | runtime
   govTab: "approvals",        // approvals | revocations | rbac
   evidenceTab: "explorer",    // explorer | ledger
+  capTab: "installed",        // installed | hub
+  hubCatalog: null,
+  hubQuery: "",
+  hubLoading: false,
   sessions: [],
   activeSessionId: null,
   activeSession: null,
   lastConverseResp: null,
+  showIntelSessions: true,
+  showIntelContext: true,
   playbooks: [],
   blastRadius: null,
   evidenceBundle: null,
   evidenceVerify: null,
   evidenceViewMode: "executive",
   auditKindFilter: "",
-  // Context-Aware LLM Popup state
+  // Context-Aware Vraxter Popup state (Direct Zero-LLM + Cognitive LLM)
   llmPopupOpen: false,
+  llmPopupRoute: "direct",    // "direct" (Zero-LLM) | "llm" (Cognitive)
   llmPopupTurns: [],
   llmPopupPendingPlan: null,
   llmPopupSending: false,
 };
+let navAbort = null;
+let sseRenderTimer = null;
 
 // ---------- Helpers ----------
 const $ = (id) => document.getElementById(id);
@@ -126,8 +135,8 @@ function showToast(msg, tone = "info") {
   toastTimer = setTimeout(() => el.classList.add("hidden"), 5000);
 }
 
-async function apiGet(path) {
-  const r = await fetch(path, { credentials: "same-origin" });
+async function apiGet(path, signal) {
+  const r = await fetch(path, { credentials: "same-origin", signal });
   const text = await r.text();
   let data = null;
   try { data = text ? JSON.parse(text) : null; } catch { data = { raw: text }; }
@@ -208,7 +217,14 @@ function connectSSE() {
         const item = JSON.parse(ev.data);
         state.liveEvents.unshift(item);
         if (state.liveEvents.length > 50) state.liveEvents.pop();
-        if (state.view === "overview") renderCurrentView();
+        // Throttled non-disruptive refresh (never steal focus from active inputs)
+        if (state.view === "overview" && !sseRenderTimer) {
+          sseRenderTimer = setTimeout(() => {
+            sseRenderTimer = null;
+            const tag = document.activeElement?.tagName;
+            if (state.view === "overview" && tag !== "INPUT" && tag !== "TEXTAREA") renderCurrentView();
+          }, 600);
+        }
       } catch {}
     });
     es.onerror = () => {
@@ -297,10 +313,15 @@ function setMode(mode) {
   }
 }
 
-async function navigate(view) {
+function navigate(view) {
   // Strictly enforce mode boundary: cannot navigate to Operations views while in Configuration mode (or vice versa)
   if (state.mode === "configuration" && !CFG_VIEWS.has(view)) return;
   if (state.mode === "operations" && !OPS_VIEWS.has(view)) return;
+
+  // Cancel any in-flight background fetch from the previous tab to prevent lag/races
+  if (navAbort) navAbort.abort();
+  navAbort = new AbortController();
+  const { signal } = navAbort;
 
   state.view = view;
   document.querySelectorAll(".nav-item[data-view]").forEach((b) => {
@@ -309,25 +330,32 @@ async function navigate(view) {
   $("view-title").textContent = VIEW_TITLES[view] || "Overview";
   updateLLMPopupContext();
 
+  // Instantaneous synchronous paint from cached state (< 2ms, zero UI freeze)
+  renderCurrentView();
+
+  // Background non-blocking hydration for view-specific resources
   if (view === "intelligence" && state.sessions.length === 0) {
-    try {
-      const s = await apiGet("/api/intelligence/sessions");
+    apiGet("/api/intelligence/sessions", signal).then(async (s) => {
+      if (signal.aborted) return;
       state.sessions = s?.sessions || [];
       if (state.sessions.length > 0 && !state.activeSessionId) {
         await loadSession(state.sessions[0].session_id);
       }
-    } catch {}
-  }
-  if (view === "secops") {
-    try {
-      const pb = await apiGet("/api/intelligence/playbooks?q=");
+      if (!signal.aborted && state.view === "intelligence") renderCurrentView();
+    }).catch(() => {});
+  } else if (view === "secops") {
+    apiGet("/api/intelligence/playbooks?q=", signal).then((pb) => {
+      if (signal.aborted) return;
       state.playbooks = pb?.playbooks || [];
-    } catch {}
+      if (state.view === "secops") renderCurrentView();
+    }).catch(() => {});
+  } else if (view === "capabilities" && state.capTab === "hub" && !state.hubCatalog) {
+    loadHubCatalog(state.hubQuery, signal);
+  } else if ((view === "objectives" || view === "workflows") && state.selectedObjectiveId && !state.objectiveDetail) {
+    loadObjectiveDetail(state.selectedObjectiveId).then(() => {
+      if (!signal.aborted && (state.view === "objectives" || state.view === "workflows")) renderCurrentView();
+    });
   }
-  if ((view === "objectives" || view === "workflows") && state.selectedObjectiveId && !state.objectiveDetail) {
-    await loadObjectiveDetail(state.selectedObjectiveId);
-  }
-  renderCurrentView();
 }
 
 function renderCurrentView() {
@@ -401,7 +429,34 @@ function getActiveViewContext() {
     chips = ["Check recent security policy events", "List applicable verified playbooks"];
   }
 
-  return { label, scope, promptPrefix: `[UI Context: mode=${state.mode}, view=${viewTitle}, scope=${scope} — ${detail}]`, chips };
+  const directChips = [
+    "/status",
+    "/audit",
+    "/skills",
+    state.view === "administration" ? "/config" : "/approvals",
+  ];
+  return {
+    label,
+    scope,
+    promptPrefix: `[UI Context: mode=${state.mode}, view=${viewTitle}, scope=${scope} — ${detail}]`,
+    chips: state.llmPopupRoute === "direct" ? directChips : chips,
+  };
+}
+
+function setPopupRoute(route) {
+  state.llmPopupRoute = route === "llm" ? "llm" : "direct";
+  const isLLM = state.llmPopupRoute === "llm";
+  document.querySelectorAll("[data-popup-route]").forEach((b) => b.classList.toggle("active", b.dataset.popupRoute === state.llmPopupRoute));
+  $("llm-popup-mode")?.classList.toggle("hidden", !isLLM);
+  $("llm-popup-direct-hint")?.classList.toggle("hidden", isLLM);
+  const inp = $("llm-popup-input");
+  if (inp) {
+    inp.placeholder = isLLM
+      ? "Ask the Cognitive LLM with current screen context (routed through PlanGate)..."
+      : "Run /status, /audit, /skills, /config, /run <skill> {} — Zero LLM...";
+  }
+  updateLLMPopupContext();
+  if (state.llmPopupTurns.length === 0) renderLLMPopupFeed();
 }
 
 function updateLLMPopupContext() {
@@ -413,8 +468,12 @@ function updateLLMPopupContext() {
     chipWrap.innerHTML = ctx.chips.map((c) => `<button type="button" class="llm-chip" data-llm-chip="${esc(c)}">${esc(c)}</button>`).join("");
     chipWrap.querySelectorAll("[data-llm-chip]").forEach((b) => {
       b.addEventListener("click", () => {
-        $("llm-popup-input").value = b.dataset.llmChip;
-        $("llm-popup-input").focus();
+        if (state.llmPopupRoute === "direct" && b.dataset.llmChip.startsWith("/")) {
+          sendLLMPopupPrompt(b.dataset.llmChip);
+        } else {
+          $("llm-popup-input").value = b.dataset.llmChip;
+          $("llm-popup-input").focus();
+        }
       });
     });
   }
@@ -428,10 +487,13 @@ function renderLLMPopupFeed() {
   if (!feed) return;
   const ctx = getActiveViewContext();
   if (state.llmPopupTurns.length === 0) {
+    const isDirect = state.llmPopupRoute === "direct";
     feed.innerHTML = `
       <div class="empty-state">
-        <strong>Contextual Trust Kernel Assistant</strong>
-        Prompts include active context (<code>${esc(ctx.label)}</code>) and always pass through PolicyGate &amp; PlanGate.
+        <strong>${isDirect ? "Direct Deterministic Execution (Zero-LLM)" : "Cognitive Trust Kernel Assistant"}</strong>
+        ${isDirect
+          ? `Execute Vraxter commands directly via gRPC without invoking any LLM (<code>/status</code>, <code>/audit</code>, <code>/skills</code>, <code>/run &lt;skill&gt; {}</code>).`
+          : `Prompts include active context (<code>${esc(ctx.label)}</code>) and always pass through PolicyGate &amp; PlanGate.`}
       </div>
     `;
     return;
@@ -467,7 +529,7 @@ function renderLLMPopupFeed() {
 
 function openLLMPopup() {
   state.llmPopupOpen = true;
-  updateLLMPopupContext();
+  setPopupRoute(state.llmPopupRoute);
   renderLLMPopupFeed();
   $("llm-popup").classList.remove("hidden");
   $("llm-popup-input").focus();
@@ -478,31 +540,109 @@ function closeLLMPopup() {
   $("llm-popup").classList.add("hidden");
 }
 
+async function runDirectDeterministicCommand(raw) {
+  const txt = raw.trim();
+  const lower = txt.toLowerCase();
+
+  if (lower === "/status" || lower === "status" || lower.includes("system status")) {
+    await syncCoreState();
+    const h = state.health || {};
+    const av = state.auditVerify || {};
+    return `Node: ${h.running !== false ? "HEALTHY" : "DEGRADED"} (${h.airgap_mode ? "Offline Airgap" : "Hybrid"})\nScope: ${h.tenant_id || "default"} / ${h.vertical_id || "secops"}\nObjectives: ${state.objectives.length} · Pending HITL: ${state.approvals.length}\nAudit Ledger: #${av.last_seq || 0} (Dual-Sink ${av.dual_sink_consistent !== false ? "OK" : "DRIFT"})`;
+  }
+  if (lower === "/audit" || lower.includes("verify audit") || lower.includes("ledger")) {
+    const v = await apiGet("/api/audit/verify");
+    state.auditVerify = v;
+    updateChrome();
+    return `AuditService.VerifyChain: ${v.valid ? "VALID" : "INVALID"}\nEntries checked: ${v.entries_checked}\nDual-Sink Consistent: ${v.dual_sink_consistent ? "YES" : "NO"}\nHead Hash: ${shortHash(v.last_hash, 32)}`;
+  }
+  if (lower === "/skills" || lower === "/capabilities" || lower.includes("list skills")) {
+    await syncCoreState();
+    if (state.skills.length === 0 && state.capabilities.length === 0) {
+      return "No signed WASM skills loaded yet. Open Configuration → Capabilities → Vraxter Hub to install verified skills.";
+    }
+    const items = state.skills.length > 0
+      ? state.skills.map((s) => `• ${s.name}@${s.version || "1.0.0"} [${s.trust_tier || "verified"}]`)
+      : state.capabilities.map((c) => `• ${c.capability_id} (${c.read_only ? "read-only" : "mutating"})`);
+    return `Loaded capabilities (${items.length}):\n${items.join("\n")}`;
+  }
+  if (lower === "/approvals" || lower.includes("pending approval")) {
+    await syncCoreState();
+    if (state.approvals.length === 0) return "No pending HITL approval tickets.";
+    return state.approvals.map((a) => `• ${a.approval_id} [${a.state || "pending"}] ${a.skill_name || a.capability || ""}`).join("\n");
+  }
+  if (lower === "/revocations") {
+    await syncCoreState();
+    if (state.revocations.length === 0) return "No active revocations in SQLite store.";
+    return state.revocations.map((r) => `• [${r.kind}] ${r.subject} — ${r.reason || ""}`).join("\n");
+  }
+  if (lower === "/config" || lower.includes("config history")) {
+    await syncCoreState();
+    if (state.configHistory.length === 0) return "No canonical config versions found.";
+    return state.configHistory.slice(0, 5).map((v) => `• v${v.version} [${v.validation_status}] by ${v.author} (${shortHash(v.config_hash, 12)}) — ${v.reason || ""}`).join("\n");
+  }
+  if (lower.startsWith("/run ")) {
+    const rest = txt.slice(5).trim();
+    const sp = rest.search(/\s/);
+    const skillName = sp > 0 ? rest.slice(0, sp) : rest;
+    const rawPayload = sp > 0 ? rest.slice(sp + 1).trim() : "{}";
+    let parsed = {};
+    try { parsed = JSON.parse(rawPayload || "{}"); } catch { throw new Error("Invalid JSON payload for /run"); }
+    const res = await apiPost("/api/skills/execute", { skill_name: skillName, input: parsed });
+    await syncCoreState();
+    renderCurrentView();
+    return `Direct Wazero execution (${skillName}) · Zero LLM:\n${prettyJSON(res?.objective ? { objective_id: res.objective.objective_id, status: res.objective.status, failure_reason: res.objective.failure_reason, nodes: res.nodes } : res)}`;
+  }
+  if (lower.startsWith("/objective ")) {
+    const body = txt.slice(11).trim();
+    const [titlePart, skillPart] = body.split("|").map((s) => s.trim());
+    if (!titlePart || !skillPart) throw new Error("Usage: /objective <Title> | <skill-name> [json]");
+    const sp = skillPart.search(/\s/);
+    const skillName = sp > 0 ? skillPart.slice(0, sp) : skillPart;
+    const rawPayload = sp > 0 ? skillPart.slice(sp + 1).trim() : "{}";
+    const res = await apiPost("/api/operations/objectives/create", {
+      title: titlePart,
+      goal: titlePart,
+      initial_dag: { nodes: [{ node_id: "step_1", name: skillName, capability: skillName, target: skillName, action_kind: "wasm_skill", static_input: JSON.parse(rawPayload || "{}") }] },
+    });
+    await syncCoreState();
+    renderCurrentView();
+    return `Deterministic Objective created (Zero LLM):\nID: ${res?.objective?.objective_id || "created"}\nStatus: ${res?.objective?.status || "submitted"}`;
+  }
+  return `Deterministic mode (Zero-LLM) supports direct Trust Kernel commands:\n• /status — Live node, objectives & ledger posture\n• /audit — Verify Ed25519 Dual-Sink chain\n• /skills — List verified WASM capabilities\n• /approvals · /revocations · /config\n• /run <skill> [json] — Execute skill directly in Wazero\n• /objective <Title> | <skill> [json] — Run deterministic DAG\n\nSwitch to "Cognitive · LLM" above for natural-language planning.`;
+}
+
 async function sendLLMPopupPrompt(userText) {
   if (!userText || state.llmPopupSending) return;
   const ctx = getActiveViewContext();
   state.llmPopupSending = true;
-  state.llmPopupTurns.push({ role: "user", text: userText, ctxLabel: ctx.label });
+  const isDirect = state.llmPopupRoute === "direct" || userText.trim().startsWith("/");
+  state.llmPopupTurns.push({ role: "user", text: userText, ctxLabel: isDirect ? "Zero-LLM" : ctx.label });
   renderLLMPopupFeed();
 
   try {
-    if (!state.activeSessionId) {
-      const created = await apiPost("/api/intelligence/sessions/create", { title: `Contextual: ${ctx.label}`.slice(0, 48) });
-      if (created?.session?.session_id) {
-        state.sessions.unshift(created.session);
-        state.activeSessionId = created.session.session_id;
+    if (isDirect) {
+      const reply = await runDirectDeterministicCommand(userText);
+      state.llmPopupTurns.push({ role: "assistant", text: reply, ctxLabel: "Kernel · Direct" });
+    } else {
+      if (!state.activeSessionId) {
+        const created = await apiPost("/api/intelligence/sessions/create", { title: `Contextual: ${ctx.label}`.slice(0, 48) });
+        if (created?.session?.session_id) {
+          state.sessions.unshift(created.session);
+          state.activeSessionId = created.session.session_id;
+        }
       }
+      const resp = await apiPost("/api/intelligence/converse", {
+        session_id: state.activeSessionId,
+        message: `${ctx.promptPrefix}\n\n${userText}`,
+        plan_mode: $("llm-popup-mode").value,
+      });
+      state.lastConverseResp = resp;
+      state.llmPopupPendingPlan = resp?.pending_plan || resp?.plan || null;
+      const reply = resp?.assistant_message || (state.llmPopupPendingPlan ? "ExecutionPlan generated — review and authorize below." : "Request processed by Trust Kernel.");
+      state.llmPopupTurns.push({ role: "assistant", text: reply, ctxLabel: "Cognitive · LLM" });
+      await syncCoreState();
     }
-    const resp = await apiPost("/api/intelligence/converse", {
-      session_id: state.activeSessionId,
-      message: `${ctx.promptPrefix}\n\n${userText}`,
-      plan_mode: $("llm-popup-mode").value,
-    });
-    state.lastConverseResp = resp;
-    state.llmPopupPendingPlan = resp?.pending_plan || resp?.plan || null;
-    const reply = resp?.assistant_message || (state.llmPopupPendingPlan ? "ExecutionPlan generated — review and authorize below." : "Request processed by Trust Kernel.");
-    state.llmPopupTurns.push({ role: "assistant", text: reply, ctxLabel: "Trust Kernel" });
-    await syncCoreState();
   } catch (err) {
     state.llmPopupTurns.push({ role: "assistant", text: `Trust Kernel response: ${err.message}`, ctxLabel: "Notice" });
   } finally {
@@ -1031,79 +1171,106 @@ function renderIntelligence() {
   const airgap = state.health?.airgap_mode;
   const turns = state.activeSession?.turns || [];
   const plan = state.lastConverseResp?.pending_plan || state.lastConverseResp?.plan || null;
+  const showRail = state.showIntelSessions || state.showIntelContext;
 
   return `
-    <div class="intel-layout">
-      <div class="intel-col">
-        <div class="panel-header">
-          <h3>Sessions</h3>
-          <button id="btn-new-session" class="btn btn-sm btn-copper">+ New</button>
+    <div class="intel-shell">
+      <div class="toolbar mb-xs">
+        <div class="toolbar-group">
+          <button type="button" id="btn-toggle-sessions" class="btn btn-sm ${state.showIntelSessions ? "btn-copper" : "btn-ghost"}">
+            ${state.showIntelSessions ? "Hide Sessions" : "Show Sessions"}
+          </button>
+          <button type="button" id="btn-toggle-context" class="btn btn-sm ${state.showIntelContext ? "btn-copper" : "btn-ghost"}">
+            ${state.showIntelContext ? "Hide PlanGate & Context" : "Show PlanGate & Context"}
+          </button>
         </div>
-        <div class="panel-body scroll-y flex-1 stack-xs">
-          ${state.sessions.length === 0 ? `<div class="muted fs-sm">No sessions yet.</div>` : state.sessions.map((s) => `
-            <button class="nav-item ${s.session_id === state.activeSessionId ? "active" : ""}" data-load-session="${esc(s.session_id)}">
-              <span class="nav-text">${esc(s.title || shortHash(s.session_id, 14))}</span>
-            </button>
-          `).join("")}
-        </div>
+        <span class="pill ${cog.enabled ? "pill-copper" : "pill-sapphire"}">${cog.enabled ? esc(`${cog.provider || "local"} · ${cog.model || "model"}`) : "Deterministic (Zero-LLM)"}</span>
       </div>
 
-      <div class="intel-col">
-        <div class="panel-header">
-          <div><h3>${esc(state.activeSession?.title || "Conversation")}</h3></div>
-          <span class="pill ${cog.enabled ? "pill-copper" : "pill-sapphire"}">${cog.enabled ? esc(cog.provider || "local") : "Deterministic"}</span>
-        </div>
-        <div id="chat-feed" class="chat-feed">
-          ${turns.length === 0 ? `
-            <div class="empty-state"><strong>Express an operational goal</strong>All proposals pass through PlanGate and PolicyGate before execution.</div>
-          ` : turns.map((t) => `
-            <div class="chat-turn ${String(t.role).toLowerCase() === "user" ? "user" : ""}">
-              <div class="chat-turn-hdr"><span>${String(t.role).toLowerCase() === "user" ? "OPERATOR" : "═(●)═ VRAXTER"}</span><span>${fmtTime(t.timestamp)}</span></div>
-              <div class="chat-turn-body">${esc(t.content || "")}</div>
-            </div>
-          `).join("")}
-        </div>
-        <form id="intel-form" class="chat-composer">
-          <textarea id="intel-input" rows="2" placeholder="Describe an objective, investigation, or operational query..."></textarea>
-          <div class="chat-composer-row">
-            <select id="intel-plan-mode" class="select-compact">
-              <option value="plan_first">PlanGate: Review plan</option>
-              <option value="auto">PlanGate: Auto</option>
-            </select>
-            <div class="flex-1"></div>
-            <button type="submit" class="btn btn-sm btn-copper">Send</button>
+      <div class="intel-stage">
+        <!-- Centered 50% Width Conversation Pane -->
+        <div class="intel-chat-col">
+          <div class="panel-header">
+            <h3>${esc(state.activeSession?.title || "Conversation")}</h3>
+            <span class="mono muted fs-xs">PlanGate · PolicyGate</span>
           </div>
-        </form>
-      </div>
-
-      <div class="intel-col">
-        <div class="panel-header"><h3>PlanGate &amp; Context</h3></div>
-        <div class="panel-body scroll-y flex-1 stack-md">
-          ${plan ? `
-            <div class="approval-card">
-              <span class="eyebrow">PENDING PLAN</span>
-              <p class="secondary fs-sm my-xs">${esc(plan.summary || shortHash(plan.plan_id, 16))}</p>
-              <div class="row-gap mt-sm">
-                <button class="btn btn-sm btn-emerald" id="btn-approve-plan" data-plan-id="${esc(plan.plan_id)}">Approve</button>
-                <button class="btn btn-sm btn-crimson" id="btn-reject-plan" data-plan-id="${esc(plan.plan_id)}">Reject</button>
+          <div id="chat-feed" class="chat-feed">
+            ${turns.length === 0 ? `
+              <div class="empty-state"><strong>Express an operational goal or run a direct command</strong>All proposals pass through PlanGate and PolicyGate before execution.</div>
+            ` : turns.map((t) => `
+              <div class="chat-turn ${String(t.role).toLowerCase() === "user" ? "user" : ""}">
+                <div class="chat-turn-hdr"><span>${String(t.role).toLowerCase() === "user" ? "OPERATOR" : "═(●)═ VRAXTER"}</span><span>${fmtTime(t.timestamp)}</span></div>
+                <div class="chat-turn-body">${esc(t.content || "")}</div>
               </div>
-            </div>
-          ` : `<div class="muted fs-sm">No pending execution plan.</div>`}
-          <div class="section-sep">
-            <span class="eyebrow mb-sm">CONTEXT</span>
-            <div class="kv-grid">
-              <span class="kv-key">Isolation</span><span class="kv-val mono">${airgap ? "Airgap" : "Hybrid"}</span>
-              <span class="kv-key">Engine</span><span class="kv-val mono">${cog.enabled ? esc(cog.model || "local") : "Zero-LLM"}</span>
-              <span class="kv-key">Skills</span><span class="kv-val mono">${state.skills.length}</span>
-            </div>
+            `).join("")}
           </div>
+          <form id="intel-form" class="chat-composer">
+            <textarea id="intel-input" rows="2" placeholder="Describe an objective, investigation, or operational query..."></textarea>
+            <div class="chat-composer-row">
+              <select id="intel-plan-mode" class="select-compact">
+                <option value="plan_first">PlanGate: Review plan</option>
+                <option value="auto">PlanGate: Auto</option>
+              </select>
+              <div class="flex-1"></div>
+              <button type="submit" class="btn btn-sm btn-copper">Send</button>
+            </div>
+          </form>
         </div>
+
+        <!-- Stacked Collapsible Side Rail: Sessions (Top) + PlanGate & Context (Bottom) -->
+        ${showRail ? `
+          <div class="intel-rail">
+            ${state.showIntelSessions ? `
+              <section class="panel intel-rail-sessions">
+                <div class="panel-header">
+                  <h3>Sessions</h3>
+                  <button id="btn-new-session" class="btn btn-sm btn-copper">+ New</button>
+                </div>
+                <div class="panel-body scroll-y stack-xs">
+                  ${state.sessions.length === 0 ? `<div class="muted fs-sm">No sessions yet.</div>` : state.sessions.map((s) => `
+                    <button class="nav-item ${s.session_id === state.activeSessionId ? "active" : ""}" data-load-session="${esc(s.session_id)}">
+                      <span class="nav-text">${esc(s.title || shortHash(s.session_id, 18))}</span>
+                    </button>
+                  `).join("")}
+                </div>
+              </section>
+            ` : ""}
+
+            ${state.showIntelContext ? `
+              <section class="panel intel-rail-context">
+                <div class="panel-header"><h3>PlanGate &amp; Context</h3></div>
+                <div class="panel-body scroll-y stack-md">
+                  ${plan ? `
+                    <div class="approval-card">
+                      <span class="eyebrow">PENDING PLAN</span>
+                      <p class="secondary fs-sm my-xs">${esc(plan.summary || shortHash(plan.plan_id, 16))}</p>
+                      <div class="row-gap mt-sm">
+                        <button class="btn btn-sm btn-emerald" id="btn-approve-plan" data-plan-id="${esc(plan.plan_id)}">Approve</button>
+                        <button class="btn btn-sm btn-crimson" id="btn-reject-plan" data-plan-id="${esc(plan.plan_id)}">Reject</button>
+                      </div>
+                    </div>
+                  ` : `<div class="muted fs-sm">No pending execution plan.</div>`}
+                  <div class="section-sep">
+                    <span class="eyebrow mb-sm">CONTEXT</span>
+                    <div class="kv-grid">
+                      <span class="kv-key">Isolation</span><span class="kv-val mono">${airgap ? "Airgap" : "Hybrid"}</span>
+                      <span class="kv-key">Engine</span><span class="kv-val mono">${cog.enabled ? esc(cog.model || "local") : "Zero-LLM"}</span>
+                      <span class="kv-key">Skills</span><span class="kv-val mono">${state.skills.length}</span>
+                    </div>
+                  </div>
+                </div>
+              </section>
+            ` : ""}
+          </div>
+        ` : ""}
       </div>
     </div>
   `;
 }
 
 function bindIntelligenceEvents() {
+  $("btn-toggle-sessions")?.addEventListener("click", () => { state.showIntelSessions = !state.showIntelSessions; renderCurrentView(); });
+  $("btn-toggle-context")?.addEventListener("click", () => { state.showIntelContext = !state.showIntelContext; renderCurrentView(); });
   $("btn-new-session")?.addEventListener("click", async () => {
     try {
       const resp = await apiPost("/api/intelligence/sessions/create", { title: `Session ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` });
@@ -1411,7 +1578,20 @@ function bindEvidenceEvents() {
   });
 }
 
-// ---------- 8. CAPABILITIES (Configuration Mode) ----------
+// ---------- 8. CAPABILITIES & VRAXTER HUB INTEGRATION (Configuration Mode) ----------
+async function loadHubCatalog(q = "", signal) {
+  state.hubLoading = true;
+  if (state.view === "capabilities") renderCurrentView();
+  try {
+    state.hubCatalog = await apiGet(`/api/hub/skills?q=${encodeURIComponent(q)}`, signal);
+  } catch (e) {
+    if (e.name !== "AbortError") state.hubCatalog = { available: false, error: e.message, skills: [], hub_web_url: "https://hub.vraxter.io" };
+  } finally {
+    state.hubLoading = false;
+    if (!signal?.aborted && state.view === "capabilities") renderCurrentView();
+  }
+}
+
 function renderCapabilities() {
   const rows = state.capabilities.length > 0 ? state.capabilities.map((c) => ({
     name: c.provider_name || c.capability_id,
@@ -1423,34 +1603,126 @@ function renderCapabilities() {
   })) : state.skills.map((s) => ({
     name: s.name, id: s.name, version: s.version || "1.0.0", tier: s.trust_tier || "verified", mode: "VERIFIED", readOnly: true,
   }));
+  const installedSet = new Set(state.skills.map((s) => String(s.name).toLowerCase()));
+  const hub = state.hubCatalog;
 
   return `
-    <section class="panel">
-      <div class="panel-header"><h3>Registered Capabilities &amp; WASM Skills</h3><span class="mono muted fs-xs">${rows.length} loaded</span></div>
-      <div class="panel-body-flush table-wrap">
-        ${rows.length === 0 ? `<div class="empty-state"><strong>No signed WASM skills loaded</strong>Install verified bundles into your node's skills directory.</div>` : `
-          <table class="data-table">
-            <thead><tr><th>Capability</th><th>Version</th><th>Trust Tier</th><th>Mode</th><th>Action</th></tr></thead>
-            <tbody>
-              ${rows.map((r) => `
-                <tr>
-                  <td class="mono"><strong>${esc(r.id)}</strong></td>
-                  <td class="mono muted">${esc(r.version)}</td>
-                  <td><span class="pill pill-copper">${esc(r.tier)}</span></td>
-                  <td><span class="pill ${r.readOnly ? "pill-sapphire" : "pill-amber"}">${esc(r.mode)}</span></td>
-                  <td><button class="btn btn-sm btn-ghost" data-exec-skill="${esc(r.name)}">Inspect</button></td>
-                </tr>
-              `).join("")}
-            </tbody>
-          </table>
-        `}
+    <div class="tabs-bar">
+      <button class="tab-btn ${state.capTab === "installed" ? "active" : ""}" data-cap-tab="installed">Installed (${rows.length})</button>
+      <button class="tab-btn ${state.capTab === "hub" ? "active" : ""}" data-cap-tab="hub">Vraxter Hub Catalog</button>
+    </div>
+
+    ${state.capTab === "installed" ? `
+      <section class="panel">
+        <div class="panel-header"><h3>Registered Capabilities &amp; WASM Skills</h3><span class="mono muted fs-xs">${rows.length} loaded</span></div>
+        <div class="panel-body-flush table-wrap">
+          ${rows.length === 0 ? `<div class="empty-state"><strong>No signed WASM skills loaded</strong>Switch to <b>Vraxter Hub Catalog</b> to verify and install signed skills directly into this node.</div>` : `
+            <table class="data-table">
+              <thead><tr><th>Capability</th><th>Version</th><th>Trust Tier</th><th>Mode</th><th>Action</th></tr></thead>
+              <tbody>
+                ${rows.map((r) => `
+                  <tr>
+                    <td class="mono"><strong>${esc(r.id)}</strong></td>
+                    <td class="mono muted">${esc(r.version)}</td>
+                    <td><span class="pill pill-copper">${esc(r.tier)}</span></td>
+                    <td><span class="pill ${r.readOnly ? "pill-sapphire" : "pill-amber"}">${esc(r.mode)}</span></td>
+                    <td><button class="btn btn-sm btn-ghost" data-exec-skill="${esc(r.name)}">Inspect / Test</button></td>
+                  </tr>
+                `).join("")}
+              </tbody>
+            </table>
+          `}
+        </div>
+      </section>
+    ` : `
+      <div class="toolbar">
+        <div class="toolbar-group">
+          <input id="hub-search" type="text" value="${esc(state.hubQuery)}" placeholder="Search Vraxter Hub skills..." class="w-md">
+          <button id="btn-hub-search" class="btn btn-sm btn-copper">Search Hub</button>
+        </div>
+        <div class="toolbar-group">
+          <span class="mono muted fs-xs">${esc(hub?.registry_url || "hub.vraxter.io/registry")}</span>
+          <a class="btn btn-sm btn-ghost" href="${esc(hub?.hub_web_url || "https://hub.vraxter.io")}" target="_blank" rel="noopener noreferrer">Open Hub Web ↗</a>
+        </div>
       </div>
-    </section>
+
+      ${state.hubLoading ? `<section class="panel"><div class="empty-state"><strong>Verifying signed Vraxter Hub catalog...</strong>Checking Ed25519 Hub root signature.</div></section>` :
+        !hub || !hub.available ? `
+          <section class="panel">
+            <div class="empty-state">
+              <strong>Vraxter Hub registry unavailable (Offline / Airgap)</strong>
+              ${esc(hub?.error || "Configure --hub-url with a local file:/// offline mirror or connect to https://hub.vraxter.io/registry.")}
+            </div>
+          </section>
+        ` : (hub.skills || []).length === 0 ? `
+          <section class="panel"><div class="empty-state"><strong>No Hub skills matched</strong>Try clearing the search query.</div></section>
+        ` : `
+          <div class="hub-grid">
+            ${hub.skills.map((sk) => {
+              const isInst = installedSet.has(String(sk.name).toLowerCase());
+              return `
+                <article class="hub-card">
+                  <div class="row-between">
+                    <div>
+                      <strong class="mono">${esc(sk.name)}</strong>
+                      <span class="mono muted fs-xs"> v${esc(sk.version)}</span>
+                    </div>
+                    <span class="pill ${isInst ? "pill-emerald" : "pill-copper"}">${isInst ? "INSTALLED" : esc(sk.trust_tier || "signed")}</span>
+                  </div>
+                  <p class="hub-card-desc">${esc(sk.description || "Cryptographically signed Vraxter WASM skill.")}</p>
+                  <div class="row-gap">
+                    <span class="pill ${sk.mode === "read-only" ? "pill-sapphire" : "pill-amber"}">${esc(sk.mode || "read-only")}</span>
+                    <span class="pill">net:${esc(sk.permissions?.network_mode || "none")}</span>
+                    ${sk.category ? `<span class="pill">${esc(sk.category)}</span>` : ""}
+                  </div>
+                  <div class="hub-card-foot">
+                    <span class="mono muted fs-2xs">sha256:${esc(shortHash(sk.bundle_sha256, 12))}</span>
+                    <button class="btn btn-sm ${isInst ? "btn-ghost" : "btn-copper"}" data-hub-install="${esc(sk.name)}" data-hub-ver="${esc(sk.version)}">
+                      ${isInst ? "Re-verify & Reload" : "Verify & Install"}
+                    </button>
+                  </div>
+                </article>
+              `;
+            }).join("")}
+          </div>
+        `}
+    `}
   `;
 }
 
 function bindCapabilitiesEvents() {
+  document.querySelectorAll("[data-cap-tab]").forEach((b) => {
+    b.addEventListener("click", () => {
+      state.capTab = b.dataset.capTab;
+      renderCurrentView();
+      if (state.capTab === "hub" && !state.hubCatalog && !state.hubLoading) loadHubCatalog(state.hubQuery);
+    });
+  });
   document.querySelectorAll("[data-exec-skill]").forEach((b) => { b.addEventListener("click", () => openSkillDrawer(b.dataset.execSkill)); });
+  $("btn-hub-search")?.addEventListener("click", () => {
+    state.hubQuery = $("hub-search").value.trim();
+    loadHubCatalog(state.hubQuery);
+  });
+  $("hub-search")?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { e.preventDefault(); state.hubQuery = e.target.value.trim(); loadHubCatalog(state.hubQuery); }
+  });
+  document.querySelectorAll("[data-hub-install]").forEach((b) => {
+    b.addEventListener("click", async () => {
+      const name = b.dataset.hubInstall, version = b.dataset.hubVer;
+      b.disabled = true;
+      b.textContent = "Verifying...";
+      try {
+        const res = await apiPost("/api/hub/install", { name, version });
+        showToast(`Verified & loaded ${res.name}@${res.version} into Trust Kernel (gRPC).`, "ok");
+        await syncCoreState();
+        renderCurrentView();
+      } catch (err) {
+        showToast(`Hub install rejected: ${err.message}`, "error");
+        b.disabled = false;
+        b.textContent = "Verify & Install";
+      }
+    });
+  });
 }
 
 async function openSkillDrawer(skillName) {
@@ -1793,9 +2065,12 @@ async function init() {
     b.addEventListener("click", () => setMode(b.dataset.mode));
   });
 
-  // Always-available Context-Aware LLM Popup wiring + Ctrl+K / Escape shortcuts
+  // Always-available Context-Aware Vraxter Popup wiring (Direct Zero-LLM + Cognitive LLM)
   $("btn-llm-fab").addEventListener("click", () => (state.llmPopupOpen ? closeLLMPopup() : openLLMPopup()));
   $("btn-llm-close").addEventListener("click", () => closeLLMPopup());
+  document.querySelectorAll("[data-popup-route]").forEach((b) => {
+    b.addEventListener("click", () => setPopupRoute(b.dataset.popupRoute));
+  });
   $("btn-llm-expand").addEventListener("click", () => {
     closeLLMPopup();
     if (state.mode === "operations") navigate("intelligence");
