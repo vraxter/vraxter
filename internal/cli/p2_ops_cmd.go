@@ -24,7 +24,7 @@ import (
 	"github.com/vraxter/core/pkg/kernel"
 	vruntime "github.com/vraxter/core/pkg/runtime"
 
-	"github.com/vraxter/vraxter/internal/web"
+	"github.com/vraxter/ui/web"
 )
 
 func runVerticalCommand(paths NodePaths, args []string, stdout, stderr io.Writer) error {
@@ -544,6 +544,27 @@ func runWebCommand(ctx context.Context, g GlobalOptions, paths NodePaths, args [
 		HubRegistryURL:     hubURL,
 		HubRootPubKeyHex:   hubPub,
 		HubAuthorPubKeyHex: authorPub,
+		VerifyEvidence: func(bundleJSON []byte, trustedPubKey []byte) error {
+			var bundle kernel.EvidenceBundle
+			if err := json.Unmarshal(bundleJSON, &bundle); err != nil {
+				return err
+			}
+			return vruntime.VerifyEvidenceBundle(bundle, []ed25519.PublicKey{ed25519.PublicKey(trustedPubKey)})
+		},
+		PrepareConfigProposal: func(baseJSON, nextJSON []byte, author, reason string) ([]byte, error) {
+			var baseCfg, nextCfg config.VerticalConfig
+			if err := json.Unmarshal(baseJSON, &baseCfg); err != nil {
+				return nil, err
+			}
+			if err := json.Unmarshal(nextJSON, &nextCfg); err != nil {
+				return nil, err
+			}
+			prop, err := vruntime.PrepareConfigProposal(baseCfg, nextCfg, author, reason)
+			if err != nil {
+				return nil, err
+			}
+			return json.MarshalIndent(prop, "", "  ")
+		},
 	})
 	if err != nil {
 		return err

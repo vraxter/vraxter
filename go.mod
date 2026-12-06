@@ -5,7 +5,7 @@ go 1.26.3
 require (
 	github.com/vraxter/core v1.7.0
 	github.com/vraxter/hub/client v1.0.0
-	github.com/vraxter/ui v1.3.0
+	github.com/vraxter/ui v1.4.0
 	go.yaml.in/yaml/v3 v3.0.6
 	golang.org/x/term v0.48.0
 	google.golang.org/grpc v1.85.0
