@@ -587,8 +587,12 @@ func runWebCommand(ctx context.Context, g GlobalOptions, paths NodePaths, args [
 			oidcCfg.StateStore = st
 		}
 	}
-	if trustedAuditPub == "" && strings.TrimSpace(paths.HomeDir) != "" {
-		if pub, pErr := loadEd25519PublicKey(filepath.Join(paths.HomeDir, "keys", "audit.pub")); pErr == nil {
+	if trustedAuditPub == "" && strings.TrimSpace(paths.AuditKeyPath) != "" {
+		if priv, kErr := loadEd25519PrivateKey(paths.AuditKeyPath); kErr == nil && len(priv) == ed25519.PrivateKeySize {
+			pub := priv.Public().(ed25519.PublicKey)
+			trustedAuditPub = hex.EncodeToString(pub)
+			zeroBytes(priv)
+		} else if pub, pErr := loadEd25519PublicKey(filepath.Join(paths.HomeDir, "keys", "audit.pub")); pErr == nil {
 			trustedAuditPub = hex.EncodeToString(pub)
 		}
 	}

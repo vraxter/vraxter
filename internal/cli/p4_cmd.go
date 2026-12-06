@@ -203,14 +203,19 @@ func verifyChainAgainstLocalRevocations(homeDir string, chain []kernel.Delegatio
 	if err != nil {
 		return err
 	}
-	dbPath := filepath.Join(paths.HomeDir, "data", "vraxter.db")
-	if _, err := os.Stat(dbPath); err != nil {
-		alt := filepath.Join(paths.HomeDir, "vraxter.db")
-		if _, err2 := os.Stat(alt); err2 == nil {
-			dbPath = alt
-		} else {
-			return fmt.Errorf("open revocations db at %s: %w", dbPath, err)
+	var dbPath string
+	for _, cand := range []string{
+		filepath.Join(paths.HomeDir, "state.db"),
+		filepath.Join(paths.HomeDir, "data", "vraxter.db"),
+		filepath.Join(paths.HomeDir, "vraxter.db"),
+	} {
+		if _, err := os.Stat(cand); err == nil {
+			dbPath = cand
+			break
 		}
+	}
+	if dbPath == "" {
+		return fmt.Errorf("open revocations db under %s: state.db not found", paths.HomeDir)
 	}
 	dsn := "file:" + filepath.ToSlash(dbPath) + "?mode=ro&_pragma=busy_timeout(5000)&_pragma=query_only(ON)"
 	db, err := sql.Open("sqlite", dsn)
