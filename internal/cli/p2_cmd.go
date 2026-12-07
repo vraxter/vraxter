@@ -271,13 +271,15 @@ func runConfigP2Command(ctx context.Context, g GlobalOptions, paths NodePaths, a
 func runApprovalSignLocal(args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("vraxter approval sign", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	var approvalID, tenant, vertical, policyHash, execHash, actionHash, nonce, reqBy, approvedBy, decision, expiresAt, keyPath, outPath string
+	var approvalID, decisionID, tenant, vertical, policyHash, execHash, actionHash, planHash, nonce, reqBy, approvedBy, decision, expiresAt, keyPath, outPath string
 	fs.StringVar(&approvalID, "approval-id", "", "approval ticket ID")
+	fs.StringVar(&decisionID, "decision-id", "", "ticket decision_id")
 	fs.StringVar(&tenant, "tenant", "default", "tenant ID")
 	fs.StringVar(&vertical, "vertical", "", "vertical ID")
 	fs.StringVar(&policyHash, "policy-hash", "", "ticket policy_hash")
 	fs.StringVar(&execHash, "exec-hash", "", "ticket execution_context_hash")
 	fs.StringVar(&actionHash, "action-hash", "", "ticket action_hash")
+	fs.StringVar(&planHash, "plan-hash", "", "optional execution plan_hash")
 	fs.StringVar(&nonce, "nonce", "", "ticket nonce")
 	fs.StringVar(&reqBy, "requested-by", "", "requester principal ID")
 	fs.StringVar(&approvedBy, "approver", "", "approver principal ID")
@@ -289,7 +291,7 @@ func runApprovalSignLocal(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	if strings.TrimSpace(approvalID) == "" || strings.TrimSpace(keyPath) == "" || strings.TrimSpace(approvedBy) == "" {
-		return errors.New("usage: vraxter approval sign --approval-id ID --approver USER --nonce N --policy-hash H --exec-hash H --expires-at TS --key FILE [--out FILE]")
+		return errors.New("usage: vraxter approval sign --approval-id ID --decision-id DID --action-hash H --requested-by REQ --approver USER --nonce N --policy-hash H --exec-hash H --expires-at TS --key FILE [--plan-hash H] [--out FILE]")
 	}
 	privBytes, err := loadEd25519PrivateKey(keyPath)
 	if err != nil || len(privBytes) != ed25519.PrivateKeySize {
@@ -300,11 +302,13 @@ func runApprovalSignLocal(args []string, stdout, stderr io.Writer) error {
 	signed, err := runtime.SignApprovalObject(ed25519.PrivateKey(privBytes), kernel.SignedApprovalObject{
 		DomainSeparator:      kernel.ApprovalDomainSeparator,
 		ApprovalID:           approvalID,
+		DecisionID:           decisionID,
 		TenantID:             tenant,
 		VerticalID:           vertical,
 		PolicyHash:           policyHash,
 		ExecutionContextHash: execHash,
 		ActionHash:           actionHash,
+		PlanHash:             planHash,
 		Nonce:                nonce,
 		RequestedBy:          reqBy,
 		ApprovedBy:           approvedBy,

@@ -209,11 +209,11 @@ func TestP2CLI_AdminConfigProposal_VerticalMirrorLicense_DoctorDiagWeb(t *testin
 	_ = os.WriteFile(apKeyPath, []byte(hex.EncodeToString(apPriv)), 0o600)
 	signedAppPath := filepath.Join(offHostDir, "signed-approval.json")
 	if out, err := run("approval", "sign",
-		"--approval-id", "app-1", "--vertical", "secops", "--approver", "bob", "--requested-by", "alice",
-		"--nonce", "nonce-1", "--policy-hash", "ph", "--exec-hash", "eh", "--action-hash", "ah",
+		"--approval-id", "app-1", "--decision-id", "dec-1", "--vertical", "secops", "--approver", "bob", "--requested-by", "alice",
+		"--nonce", "nonce-1", "--policy-hash", "ph", "--exec-hash", "eh", "--action-hash", "ah", "--plan-hash", "plh",
 		"--expires-at", time.Now().UTC().Add(time.Hour).Format(time.RFC3339Nano),
 		"--key", apKeyPath, "--out", signedAppPath,
-	); err != nil || !strings.Contains(out, hex.EncodeToString(apPub)) {
+	); err != nil || !strings.Contains(out, hex.EncodeToString(apPub)) || !strings.Contains(out, `"decision_id": "dec-1"`) || !strings.Contains(out, `"plan_hash": "plh"`) {
 		t.Fatalf("approval sign failed: %v\n%s", err, out)
 	}
 
