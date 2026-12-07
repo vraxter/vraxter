@@ -41,9 +41,10 @@ Start the daemon, then verify state before resuming automated operations:
    ```bash
    vraxter --home /var/lib/vraxter audit reconcile --op <operation-id> --outcome succeeded --reason "verified on target"
    ```
-3. Verify the full Ed25519 dual-sink `AuditLedger` (streaming `O(1)` RAM verification):
+3. Verify the full Ed25519 dual-sink `AuditLedger` (streaming `O(1)` RAM verification — online against running daemon, or strictly offline read-only without starting a daemon):
    ```bash
    vraxter --home /var/lib/vraxter audit verify
+   vraxter --home /var/lib/vraxter audit verify --offline --pubkey <audit-pubkey-hex-or-file>
    ```
 4. Confirm persisted revocations survived restore:
    ```bash

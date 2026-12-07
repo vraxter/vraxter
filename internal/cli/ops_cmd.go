@@ -16,6 +16,9 @@ import (
 )
 
 func runOpsCommand(ctx context.Context, cmd string, g GlobalOptions, paths NodePaths, args []string, stdout, stderr io.Writer) error {
+	if cmd == "audit" && isAuditVerifyOffline(args) {
+		return runAuditVerifyOffline(ctx, paths, args[1:], stdout, stderr)
+	}
 	conn, err := dialDaemon(g, paths)
 	if err != nil {
 		return err
