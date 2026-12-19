@@ -2,7 +2,6 @@ package cli
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -132,44 +131,22 @@ func runTopoOps(ctx context.Context, conn *grpc.ClientConn, g GlobalOptions, arg
 		var filePath, rawJSON string
 		fs.StringVar(&filePath, "file", "", "topology snapshot JSON file")
 		fs.StringVar(&rawJSON, "json", "", "inline topology snapshot JSON")
-		if err := fs.Parse(args[1:]); err != nil {
+		pos, err := parseFlagsInterleaved(fs, args[1:])
+		if err != nil {
 			return err
+		}
+		if strings.TrimSpace(filePath) == "" && strings.TrimSpace(rawJSON) == "" && len(pos) > 0 {
+			filePath = pos[0]
 		}
 		data := []byte(rawJSON)
 		if strings.TrimSpace(filePath) != "" {
-			var err error
 			if data, err = os.ReadFile(filePath); err != nil {
 				return err
 			}
 		}
-		var snap struct {
-			Nodes []struct {
-				NodeID        string          `json:"node_id"`
-				Kind          string          `json:"kind"`
-				ConfigHash    string          `json:"config_hash"`
-				Attributes    json.RawMessage `json:"attributes"`
-				ExposedPublic bool            `json:"exposed_public"`
-			} `json:"nodes"`
-			Edges []struct {
-				SrcNodeID string `json:"src_node_id"`
-				Relation  string `json:"relation"`
-				DstNodeID string `json:"dst_node_id"`
-			} `json:"edges"`
-		}
-		if err := json.Unmarshal(data, &snap); err != nil {
-			return fmt.Errorf("parse topology JSON: %w", err)
-		}
-		req := &vraxterv1.UpsertSnapshotRequest{TenantId: g.Tenant, VerticalId: g.Vertical}
-		for _, n := range snap.Nodes {
-			req.Nodes = append(req.Nodes, &vraxterv1.AssetNode{
-				NodeId: n.NodeID, Kind: n.Kind, ConfigHash: n.ConfigHash,
-				AttributesJson: []byte(n.Attributes), ExposedPublic: n.ExposedPublic,
-			})
-		}
-		for _, e := range snap.Edges {
-			req.Edges = append(req.Edges, &vraxterv1.AssetEdge{
-				SrcNodeId: e.SrcNodeID, Relation: e.Relation, DstNodeId: e.DstNodeID,
-			})
+		req, err := decodeTopologySnapshot(g.Tenant, g.Vertical, data)
+		if err != nil {
+			return err
 		}
 		resp, err := cli.UpsertSnapshot(ctx, req)
 		return printProtoJSON(stdout, resp, err)
@@ -189,11 +166,12 @@ func runPlaybookOps(ctx context.Context, conn *grpc.ClientConn, g GlobalOptions,
 		fs.SetOutput(stderr)
 		var limit int
 		fs.IntVar(&limit, "limit", 10, "max playbooks")
-		if err := fs.Parse(args[1:]); err != nil {
+		pos, err := parseFlagsInterleaved(fs, args[1:])
+		if err != nil {
 			return err
 		}
 		resp, err := cli.SearchPlaybooks(ctx, &vraxterv1.SearchPlaybooksRequest{
-			TenantId: g.Tenant, VerticalId: g.Vertical, Query: strings.Join(fs.Args(), " "), Limit: int32(limit),
+			TenantId: g.Tenant, VerticalId: g.Vertical, Query: strings.Join(pos, " "), Limit: int32(limit),
 		})
 		return printProtoJSON(stdout, resp, err)
 	case "save":
@@ -203,7 +181,7 @@ func runPlaybookOps(ctx context.Context, conn *grpc.ClientConn, g GlobalOptions,
 		fs.StringVar(&title, "title", "", "playbook title")
 		fs.StringVar(&resolution, "resolution", "", "verified resolution markdown")
 		fs.StringVar(&tags, "tags", "", "comma-separated tags")
-		if err := fs.Parse(args[1:]); err != nil {
+		if _, err := parseFlagsInterleaved(fs, args[1:]); err != nil {
 			return err
 		}
 		var tagList []string
@@ -223,10 +201,11 @@ func runPlaybookOps(ctx context.Context, conn *grpc.ClientConn, g GlobalOptions,
 		fs.StringVar(&title, "title", "", "playbook title")
 		fs.StringVar(&resolution, "resolution", "", "optional resolution override")
 		fs.StringVar(&tags, "tags", "", "comma-separated tags")
-		if err := fs.Parse(args[1:]); err != nil {
+		pos, err := parseFlagsInterleaved(fs, args[1:])
+		if err != nil {
 			return err
 		}
-		if fs.NArg() == 0 {
+		if len(pos) == 0 {
 			return errors.New("usage: vraxter playbook promote [--title T] [--tags a,b] <session-id>")
 		}
 		var tagList []string
@@ -236,7 +215,7 @@ func runPlaybookOps(ctx context.Context, conn *grpc.ClientConn, g GlobalOptions,
 			}
 		}
 		resp, err := cli.PromoteSession(ctx, &vraxterv1.PromoteSessionRequest{
-			TenantId: g.Tenant, VerticalId: g.Vertical, SessionId: fs.Arg(0),
+			TenantId: g.Tenant, VerticalId: g.Vertical, SessionId: pos[0],
 			Title: title, Tags: tagList, ResolutionOverride: resolution,
 		})
 		return printProtoJSON(stdout, resp, err)
@@ -277,10 +256,11 @@ func runSessionOps(ctx context.Context, conn *grpc.ClientConn, g GlobalOptions, 
 		var sessionID, planMode string
 		fs.StringVar(&sessionID, "session", "", "optional existing session ID")
 		fs.StringVar(&planMode, "plan-mode", "auto", "plan mode (auto|smart|plan_first)")
-		if err := fs.Parse(args[1:]); err != nil {
+		pos, err := parseFlagsInterleaved(fs, args[1:])
+		if err != nil {
 			return err
 		}
-		msg := strings.Join(fs.Args(), " ")
+		msg := strings.Join(pos, " ")
 		if strings.TrimSpace(msg) == "" {
 			return errors.New("usage: vraxter session ask [--session ID] [--plan-mode auto|plan_first] <message>")
 		}
