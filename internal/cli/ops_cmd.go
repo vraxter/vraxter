@@ -35,7 +35,7 @@ func runOpsCommand(ctx context.Context, cmd string, g GlobalOptions, paths NodeP
 		return printProtoJSON(stdout, resp, err)
 	case "config":
 		if len(args) > 0 && args[0] != "get" {
-			return errors.New("usage: vraxter config [get]")
+			return errors.New("usage: vraxter config <get | validate | sign | history | diff | rollback | prepare | sign-proposal | apply-proposal>")
 		}
 		resp, err := vraxterv1.NewConfigServiceClient(conn).GetConfig(rCtx, &vraxterv1.GetConfigRequest{
 			TenantId: g.Tenant, VerticalId: g.Vertical,
