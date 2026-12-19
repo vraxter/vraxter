@@ -2,15 +2,21 @@ package cli
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
 	"os"
+	"path/filepath"
 	"strings"
 
+	"go.yaml.in/yaml/v3"
+
 	vraxterv1 "github.com/vraxter/core/pkg/api/v1"
+	"github.com/vraxter/core/pkg/config"
+	"github.com/vraxter/core/pkg/kernel"
 )
 
 // decodeTopologySnapshot parses a topology snapshot JSON payload into an
@@ -133,4 +139,68 @@ func isHubTransportError(err error) bool {
 		}
 	}
 	return false
+}
+
+// maxSafeUDSSocketBytes stays safely under the Unix sockaddr_un.sun_path ceiling
+// across macOS (104 bytes), Linux (108 bytes), and Windows AF_UNIX (108 bytes).
+const maxSafeUDSSocketBytes = 96
+
+// defaultSafeSocketPath returns <absHome>/vraxterd.sock when it fits safely
+// inside sockaddr_un.sun_path, or a deterministic short path in os.TempDir()
+// keyed by SHA-256(absHome) when absHome is deeply nested.
+func defaultSafeSocketPath(absHome string) string {
+	candidate := filepath.Join(absHome, "vraxterd.sock")
+	if len(candidate) <= maxSafeUDSSocketBytes {
+		return candidate
+	}
+	sum := sha256.Sum256([]byte(filepath.Clean(absHome)))
+	return filepath.Join(os.TempDir(), fmt.Sprintf("vraxter-%x.sock", sum[:6]))
+}
+
+// configuredUDSSocketPath extracts transport.uds.socket_path from config.yaml
+// if present so CLI clients, TUI, Web BFF, and doctor automatically dial the
+// configured UDS path without requiring an explicit --uds flag.
+func configuredUDSSocketPath(configPath string) string {
+	raw, err := os.ReadFile(configPath)
+	if err != nil {
+		return ""
+	}
+	var partial struct {
+		Transport struct {
+			UDS struct {
+				Enabled    *bool  `yaml:"enabled"`
+				SocketPath string `yaml:"socket_path"`
+			} `yaml:"uds"`
+		} `yaml:"transport"`
+	}
+	if yaml.Unmarshal(raw, &partial) != nil {
+		return ""
+	}
+	if partial.Transport.UDS.Enabled != nil && !*partial.Transport.UDS.Enabled {
+		return ""
+	}
+	return strings.TrimSpace(partial.Transport.UDS.SocketPath)
+}
+
+// resolveDefaultUDSPrincipal selects the RBAC principal bound to the local UDS
+// peer when --uds-principal is not explicitly provided: explicit override >
+// impersonation.allowed_delegators[0] > first security_admin RBAC binding >
+// "local-admin".
+func resolveDefaultUDSPrincipal(cfg config.VerticalConfig, explicit string) string {
+	if trimmed := strings.TrimSpace(explicit); trimmed != "" {
+		return trimmed
+	}
+	if cfg.Security.Impersonation.Enabled {
+		for _, d := range cfg.Security.Impersonation.AllowedDelegators {
+			if tr := strings.TrimSpace(d); tr != "" {
+				return tr
+			}
+		}
+	}
+	for _, b := range cfg.Security.RBAC.Bindings {
+		if b.Role == kernel.RoleSecurityAdmin && strings.TrimSpace(b.PrincipalID) != "" {
+			return strings.TrimSpace(b.PrincipalID)
+		}
+	}
+	return "local-admin"
 }
