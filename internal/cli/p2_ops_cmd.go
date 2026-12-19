@@ -385,8 +385,8 @@ func buildDoctorReport(paths NodePaths) doctorReport {
 	checkFile("master_key", paths.MasterKeyPath, true)
 	checkFile("audit_key", paths.AuditKeyPath, false)
 	checkFile("config_admin_pub", paths.ConfigPubPath, false)
-	checkFile("sqlite_db", filepath.Join(paths.HomeDir, "data", "vraxter.db"), false)
-
+	sqlitePath := filepath.Join(paths.HomeDir, "state.db")
+	sockPath := paths.SocketPath
 	if raw, err := os.ReadFile(paths.ConfigPath); err == nil {
 		if cfg, decErr := config.DecodeYAMLStrict(raw); decErr != nil {
 			rep.Healthy = false
@@ -396,6 +396,12 @@ func buildDoctorReport(paths NodePaths) doctorReport {
 			rep.Checks["config_valid"] = "invalid: " + valErr.Error()
 		} else {
 			rep.Checks["config_valid"] = "ok"
+			if strings.TrimSpace(cfg.Security.Crypto.SQLitePath) != "" {
+				sqlitePath = strings.TrimSpace(cfg.Security.Crypto.SQLitePath)
+			}
+			if cfg.Transport.UDS.Enabled && strings.TrimSpace(cfg.Transport.UDS.SocketPath) != "" {
+				sockPath = strings.TrimSpace(cfg.Transport.UDS.SocketPath)
+			}
 			if cfg.Governance.Profile.Effective() == config.ProfileProduction {
 				if _, err := os.Stat(paths.ConfigKeyPath); err == nil {
 					rep.Warnings = append(rep.Warnings, "config_admin.key is present on production host; move it off-host and use Prepare->Sign Offline->Apply")
@@ -403,7 +409,8 @@ func buildDoctorReport(paths NodePaths) doctorReport {
 			}
 		}
 	}
-	if isSocketAlive(paths.SocketPath) {
+	checkFile("sqlite_db", sqlitePath, false)
+	if isSocketAlive(sockPath) {
 		rep.Checks["daemon_uds"] = "reachable"
 	} else {
 		rep.Checks["daemon_uds"] = "stopped"

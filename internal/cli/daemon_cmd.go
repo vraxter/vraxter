@@ -88,7 +88,7 @@ func runDaemon(ctx context.Context, info BuildInfo, paths NodePaths, args []stri
 	fs.StringVar(&d.profileFloor, "profile", strings.TrimSpace(os.Getenv("VRAXTER_PROFILE")), "minimum operational governance profile floor (dev|single_operator|production)")
 	fs.BoolVar(&d.quickCheck, "quick-check", true, "run SQLite PRAGMA quick_check on startup")
 	fs.Var(&d.seedSecrets, "seed-secret", "repeatable tenant/vertical/key=value secret seeded into encrypted SecretStore")
-	fs.StringVar(&d.udsPrincipal, "uds-principal", "local-admin", "RBAC principal ID mapped to local UDS owner")
+	fs.StringVar(&d.udsPrincipal, "uds-principal", "", "RBAC principal ID mapped to local UDS owner (defaults to configured security_admin or local-admin)")
 	fs.StringVar(&d.udsRole, "uds-role", string(kernel.RoleSecurityAdmin), "RBAC role mapped to local UDS owner (viewer|operator|identity_admin|policy_admin|crypto_admin|security_admin)")
 	fs.StringVar(&d.udsAllowedTenants, "uds-allowed-tenants", "", "optional comma-separated tenant allowlist for UDS peer")
 	fs.StringVar(&d.obsListen, "obs-listen", "", "optional HTTP address exposing minimal /healthz, /readyz, and low-cardinality /metrics (e.g. 127.0.0.1:9090)")
@@ -149,9 +149,6 @@ func applyDaemonPathDefaults(d *daemonConfig, paths NodePaths) {
 		d.aotCacheDir = paths.AOTCacheDir
 	} else if strings.EqualFold(strings.TrimSpace(d.aotCacheDir), "none") {
 		d.aotCacheDir = ""
-	}
-	if strings.TrimSpace(d.udsPrincipal) == "" {
-		d.udsPrincipal = "local-admin"
 	}
 	if strings.TrimSpace(d.udsRole) == "" {
 		d.udsRole = string(kernel.RoleSecurityAdmin)
@@ -309,7 +306,8 @@ func buildPeerMappings(cfg config.VerticalConfig, d daemonConfig) ([]runtime.Pee
 			}
 		}
 	}
-	m, err := runtime.CurrentLocalPeerMapping(strings.TrimSpace(d.udsPrincipal), cfg.TenantID, cfg.VerticalID, role, allowed)
+	principal := resolveDefaultUDSPrincipal(cfg, d.udsPrincipal)
+	m, err := runtime.CurrentLocalPeerMapping(principal, cfg.TenantID, cfg.VerticalID, role, allowed)
 	if err != nil {
 		return nil, err
 	}

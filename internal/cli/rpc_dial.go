@@ -54,6 +54,9 @@ func (g GlobalOptions) resolveDialTarget(paths NodePaths) (udsPath, mtlsAddr str
 		}
 		return "", strings.TrimPrefix(env, "mtls://")
 	}
+	if cfgSock := configuredUDSSocketPath(paths.ConfigPath); cfgSock != "" {
+		return cfgSock, ""
+	}
 	return paths.SocketPath, ""
 }
 

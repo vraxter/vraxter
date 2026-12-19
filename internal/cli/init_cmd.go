@@ -125,13 +125,17 @@ func runInit(ctx context.Context, paths NodePaths, args []string, stdin io.Reade
 		return err
 	}
 
+	effectiveSocket := res.SocketPath
+	if cfgSock := configuredUDSSocketPath(targetPaths.ConfigPath); cfgSock != "" {
+		effectiveSocket = cfgSock
+	}
 	out := map[string]any{
 		"status":              "initialized",
 		"home":                res.OutDir,
 		"config_path":         res.ConfigPath,
 		"config_sig_path":     res.ConfigSigPath,
 		"skills_dir":          targetPaths.SkillsDir,
-		"socket_path":         res.SocketPath,
+		"socket_path":         effectiveSocket,
 		"mtls_addr":           res.MTLSAddr,
 		"config_admin_pubkey": res.ConfigAdminPubHex,
 		"audit_pubkey":        res.AuditPubHex,
@@ -167,6 +171,9 @@ func applyProductionNodeDefaults(paths NodePaths) error {
 	}
 	if !slices.Contains(cfg.Security.TrustedSkillPubKeys, OfficialAuthorPubKeyHex) {
 		cfg.Security.TrustedSkillPubKeys = append(cfg.Security.TrustedSkillPubKeys, OfficialAuthorPubKeyHex)
+	}
+	if cfg.Transport.UDS.Enabled && len(cfg.Transport.UDS.SocketPath) > maxSafeUDSSocketBytes {
+		cfg.Transport.UDS.SocketPath = defaultSafeSocketPath(paths.HomeDir)
 	}
 	if cfg.Transport.UDS.Enabled && !cfg.Security.Impersonation.Enabled && len(cfg.Security.RBAC.Bindings) > 0 {
 		allowMut := true

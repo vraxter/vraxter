@@ -73,7 +73,7 @@ func ResolveNodePaths(homeOverride string) (NodePaths, error) {
 		AuditKeyPath:  filepath.Join(absHome, "audit.key"),
 		ConfigKeyPath: filepath.Join(absHome, "config_admin.key"),
 		ConfigPubPath: filepath.Join(absHome, "config_admin.pub"),
-		SocketPath:    filepath.Join(absHome, "vraxterd.sock"),
+		SocketPath:    defaultSafeSocketPath(absHome),
 		SkillsDir:     filepath.Join(absHome, "skills"),
 		AOTCacheDir:   filepath.Join(absHome, "aot-cache"),
 		HubStatePath:  filepath.Join(absHome, "hub_state.json"),
