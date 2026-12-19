@@ -2,7 +2,10 @@ package cli
 
 import (
 	"bytes"
+	"crypto/ed25519"
 	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -17,6 +20,7 @@ import (
 	vraxterv1 "github.com/vraxter/core/pkg/api/v1"
 	"github.com/vraxter/core/pkg/config"
 	"github.com/vraxter/core/pkg/kernel"
+	hubclient "github.com/vraxter/hub/client"
 )
 
 // decodeTopologySnapshot parses a topology snapshot JSON payload into an
@@ -223,4 +227,105 @@ func lookupCloudAPIKeyFromEnv(provider string) string {
 		}
 	}
 	return ""
+}
+
+// configuredScope extracts tenant_id and vertical_id from config.yaml when present
+// so CLI subcommands targeting a custom-tenant --home work without repeating
+// --tenant and --vertical on every command.
+func configuredScope(configPath string) (tenantID, verticalID string) {
+	raw, err := os.ReadFile(configPath)
+	if err != nil {
+		return "", ""
+	}
+	var partial struct {
+		TenantID   string `yaml:"tenant_id"`
+		VerticalID string `yaml:"vertical_id"`
+	}
+	if yaml.Unmarshal(raw, &partial) != nil {
+		return "", ""
+	}
+	return strings.TrimSpace(partial.TenantID), strings.TrimSpace(partial.VerticalID)
+}
+
+// resolveDefaultScope determines the effective tenant and vertical IDs:
+// explicit flag override > <home>/config.yaml > ("default", "").
+func resolveDefaultScope(paths NodePaths, explicitTenant, explicitVertical string) (string, string) {
+	cfgTenant, cfgVertical := configuredScope(paths.ConfigPath)
+	tenant := strings.TrimSpace(explicitTenant)
+	if tenant == "" {
+		if cfgTenant != "" {
+			tenant = cfgTenant
+		} else {
+			tenant = "default"
+		}
+	}
+	vertical := strings.TrimSpace(explicitVertical)
+	if vertical == "" {
+		vertical = cfgVertical
+	}
+	return tenant, vertical
+}
+
+// loadHubCAPEM resolves an optional corporate/air-gap Hub CA PEM bundle from
+// explicit --hub-ca or $VRAXTER_HUB_CA. Returns (nil, nil) when unconfigured.
+func loadHubCAPEM(explicitCA string) ([]byte, error) {
+	path := strings.TrimSpace(explicitCA)
+	if path == "" {
+		path = strings.TrimSpace(os.Getenv("VRAXTER_HUB_CA"))
+	}
+	if path == "" {
+		return nil, nil
+	}
+	pemBytes, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read hub CA %q: %w", path, err)
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(pemBytes) {
+		return nil, fmt.Errorf("hub CA %q contains no valid PEM certificates", path)
+	}
+	return pemBytes, nil
+}
+
+func buildHubTLSConfigFromCA(explicitCA string) (*tls.Config, error) {
+	pemBytes, err := loadHubCAPEM(explicitCA)
+	if err != nil || len(pemBytes) == 0 {
+		return nil, err
+	}
+	pool := x509.NewCertPool()
+	pool.AppendCertsFromPEM(pemBytes)
+	return &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: pool}, nil
+}
+
+func buildHubClientWithCA(registryURL, hubPubSpec, authorPubSpec, hubCA string, lastSeenSeq uint64) (*hubclient.Client, error) {
+	registryURL, _ = resolveHubRegistryURL(registryURL)
+	if strings.TrimSpace(hubPubSpec) == "" {
+		hubPubSpec = OfficialHubRootPubKeyHex
+	}
+	hubKey, err := loadEd25519PublicKey(hubPubSpec)
+	if err != nil {
+		return nil, fmt.Errorf("load hub pubkey: %w", err)
+	}
+	var authorKeys []ed25519.PublicKey
+	if strings.TrimSpace(authorPubSpec) == "" {
+		authorPubSpec = OfficialAuthorPubKeyHex
+	}
+	if authorPubSpec != "any" {
+		ak, err := loadEd25519PublicKey(authorPubSpec)
+		if err != nil {
+			return nil, fmt.Errorf("load author pubkey: %w", err)
+		}
+		authorKeys = append(authorKeys, ak)
+	}
+	tlsCfg, err := buildHubTLSConfigFromCA(hubCA)
+	if err != nil {
+		return nil, err
+	}
+	return hubclient.New(hubclient.Config{
+		RegistryURL:      registryURL,
+		PinnedHubKeys:    []ed25519.PublicKey{hubKey},
+		PinnedAuthorKeys: authorKeys,
+		LastSeenSequence: lastSeenSeq,
+		TLSConfig:        tlsCfg,
+	})
 }

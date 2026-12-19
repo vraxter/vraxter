@@ -515,7 +515,7 @@ func sanitizeConfigLines(raw []byte) []byte {
 func runWebCommand(ctx context.Context, g GlobalOptions, paths NodePaths, args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("vraxter web", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	var listenAddr, token, hubURL, hubPub, authorPub, webCfgPath, trustedAuditPub string
+	var listenAddr, token, hubURL, hubPub, authorPub, hubCA, webCfgPath, trustedAuditPub string
 	var oidcIssuer, oidcClientID, oidcClaim, oidcJWKSFile, oidcJWKSURL, oidcRedirectURI, oidcStateDB string
 	var sessionTTL time.Duration
 	var secureCookies, disableBootstrap, requireEmailVerified bool
@@ -528,6 +528,7 @@ func runWebCommand(ctx context.Context, g GlobalOptions, paths NodePaths, args [
 	fs.StringVar(&hubURL, "hub-url", "", "Vraxter Hub registry URL (defaults to $VRAXTER_HUB_URL or official hub)")
 	fs.StringVar(&hubPub, "hub-pubkey", OfficialHubRootPubKeyHex, "pinned Vraxter Hub Ed25519 root public key hex")
 	fs.StringVar(&authorPub, "author-pubkey", OfficialAuthorPubKeyHex, "pinned skill author Ed25519 public key hex (or 'any')")
+	fs.StringVar(&hubCA, "hub-ca", "", "optional PEM root CA file for corporate/air-gap HTTPS Hub (or $VRAXTER_HUB_CA)")
 	fs.StringVar(&oidcIssuer, "oidc-issuer", "", "Enterprise SSO OIDC expected issuer URL (iss claim)")
 	fs.StringVar(&oidcClientID, "oidc-client-id", "", "Enterprise SSO OIDC expected client ID (aud claim)")
 	fs.StringVar(&oidcRedirectURI, "oidc-redirect-uri", "", "OIDC Authorization Code + PKCE callback URL")
@@ -610,6 +611,10 @@ func runWebCommand(ctx context.Context, g GlobalOptions, paths NodePaths, args [
 			hubURL = DefaultHubRegistryURL
 		}
 	}
+	hubCAPEM, err := loadHubCAPEM(hubCA)
+	if err != nil {
+		return err
+	}
 	conn, err := dialDaemon(g, paths)
 	if err != nil {
 		return err
@@ -626,6 +631,7 @@ func runWebCommand(ctx context.Context, g GlobalOptions, paths NodePaths, args [
 		HubRegistryURL:        hubURL,
 		HubRootPubKeyHex:      hubPub,
 		HubAuthorPubKeyHex:    authorPub,
+		HubRootCAPEM:          hubCAPEM,
 		TrustedAuditPubKeyHex: trustedAuditPub,
 		OIDC:                  oidcCfg,
 		VerifyEvidence: func(bundleJSON []byte, trustedPubKey []byte) error {

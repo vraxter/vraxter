@@ -44,40 +44,17 @@ func runSkill(ctx context.Context, g GlobalOptions, paths NodePaths, args []stri
 }
 
 func buildHubClient(registryURL, hubPubSpec, authorPubSpec string, lastSeenSeq uint64) (*hubclient.Client, error) {
-	registryURL, _ = resolveHubRegistryURL(registryURL)
-	if strings.TrimSpace(hubPubSpec) == "" {
-		hubPubSpec = OfficialHubRootPubKeyHex
-	}
-	hubKey, err := loadEd25519PublicKey(hubPubSpec)
-	if err != nil {
-		return nil, fmt.Errorf("load hub pubkey: %w", err)
-	}
-	var authorKeys []ed25519.PublicKey
-	if strings.TrimSpace(authorPubSpec) == "" {
-		authorPubSpec = OfficialAuthorPubKeyHex
-	}
-	if authorPubSpec != "any" {
-		ak, err := loadEd25519PublicKey(authorPubSpec)
-		if err != nil {
-			return nil, fmt.Errorf("load author pubkey: %w", err)
-		}
-		authorKeys = append(authorKeys, ak)
-	}
-	return hubclient.New(hubclient.Config{
-		RegistryURL:      registryURL,
-		PinnedHubKeys:    []ed25519.PublicKey{hubKey},
-		PinnedAuthorKeys: authorKeys,
-		LastSeenSequence: lastSeenSeq,
-	})
+	return buildHubClientWithCA(registryURL, hubPubSpec, authorPubSpec, "", lastSeenSeq)
 }
 
 func runSkillSearch(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("vraxter skill search", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	var registry, hubPub, authorPub, query, category, tier, tag string
-	fs.StringVar(&registry, "registry", "", "Hub registry URL (https://... or file:///...)")
+	var registry, hubPub, authorPub, hubCA, query, category, tier, tag string
+	fs.StringVar(&registry, "registry", "", "Hub registry URL (https://..., file:///..., or loopback http://...)")
 	fs.StringVar(&hubPub, "hub-pubkey", OfficialHubRootPubKeyHex, "pinned Hub Ed25519 public key (hex or file)")
 	fs.StringVar(&authorPub, "author-pubkey", OfficialAuthorPubKeyHex, "pinned Author Ed25519 public key (hex, file, or 'any')")
+	fs.StringVar(&hubCA, "hub-ca", "", "optional PEM root CA file for corporate/air-gap HTTPS Hub (or $VRAXTER_HUB_CA)")
 	fs.StringVar(&query, "query", "", "search query string")
 	fs.StringVar(&category, "category", "", "filter by category")
 	fs.StringVar(&tier, "trust-tier", "", "filter by trust tier (corporate|ephemeral)")
@@ -89,7 +66,7 @@ func runSkillSearch(ctx context.Context, args []string, stdout, stderr io.Writer
 	if query == "" && len(pos) > 0 {
 		query = strings.Join(pos, " ")
 	}
-	cli, err := buildHubClient(registry, hubPub, authorPub, 0)
+	cli, err := buildHubClientWithCA(registry, hubPub, authorPub, hubCA, 0)
 	if err != nil {
 		return err
 	}
@@ -112,14 +89,16 @@ func runSkillInstall(ctx context.Context, g GlobalOptions, paths NodePaths, args
 		registry        string
 		hubPub          string
 		authorPub       string
+		hubCA           string
 		skillsDir       string
 		allowPolicy     bool
 		requireApproval bool
 		hotLoad         bool
 	)
-	fs.StringVar(&registry, "registry", "", "Hub registry URL (https://... or file:///...)")
+	fs.StringVar(&registry, "registry", "", "Hub registry URL (https://..., file:///..., or loopback http://...)")
 	fs.StringVar(&hubPub, "hub-pubkey", OfficialHubRootPubKeyHex, "pinned Hub Ed25519 public key (hex or file)")
 	fs.StringVar(&authorPub, "author-pubkey", OfficialAuthorPubKeyHex, "pinned Author Ed25519 public key (hex, file, or 'any')")
+	fs.StringVar(&hubCA, "hub-ca", "", "optional PEM root CA file for corporate/air-gap HTTPS Hub (or $VRAXTER_HUB_CA)")
 	fs.StringVar(&skillsDir, "skills-dir", paths.SkillsDir, "target skills directory")
 	fs.BoolVar(&allowPolicy, "allow", false, "add explicit allow PolicyRule for this skill and re-sign config.yaml")
 	fs.BoolVar(&requireApproval, "require-approval", false, "add explicit require_approval HITL PolicyRule and re-sign config.yaml")
@@ -134,7 +113,7 @@ func runSkillInstall(ctx context.Context, g GlobalOptions, paths NodePaths, args
 	name, version := parseSkillSpec(pos[0])
 
 	lastSeq := loadHubLastSeenSequence(paths.HubStatePath)
-	cli, err := buildHubClient(registry, hubPub, authorPub, lastSeq)
+	cli, err := buildHubClientWithCA(registry, hubPub, authorPub, hubCA, lastSeq)
 	if err != nil {
 		return err
 	}

@@ -31,8 +31,8 @@ func Execute(ctx context.Context, info BuildInfo, args []string, stdin io.Reader
 	fs.StringVar(&g.Cert, "cert", "", "mTLS client certificate PEM path")
 	fs.StringVar(&g.Key, "key", "", "mTLS client private key PEM path")
 	fs.StringVar(&g.ServerName, "server-name", "localhost", "mTLS TLS server name")
-	fs.StringVar(&g.Tenant, "tenant", "default", "target tenant ID")
-	fs.StringVar(&g.Vertical, "vertical", "", "target vertical ID")
+	fs.StringVar(&g.Tenant, "tenant", "", "target tenant ID (default: configured tenant_id in config.yaml or default)")
+	fs.StringVar(&g.Vertical, "vertical", "", "target vertical ID (default: configured vertical_id in config.yaml)")
 	fs.DurationVar(&g.Timeout, "timeout", 30*time.Second, "RPC timeout")
 	fs.Usage = func() { writeHelp(stderr, info) }
 
@@ -47,6 +47,7 @@ func Execute(ctx context.Context, info BuildInfo, args []string, stdin io.Reader
 	if err != nil {
 		return err
 	}
+	g.Tenant, g.Vertical = resolveDefaultScope(paths, g.Tenant, g.Vertical)
 
 	rem := fs.Args()
 	if len(rem) == 0 {
@@ -164,8 +165,8 @@ Global Flags:
   --home DIR      Node home directory (default: $VRAXTER_HOME or ~/.vraxter)
   --uds PATH      Connect via Unix domain socket (default: <home>/vraxterd.sock)
   --addr HOST     Connect via TCP mTLS 1.3 (requires --ca, --cert, --key)
-  --tenant ID     Target tenant ID (default: default)
-  --vertical ID   Target vertical ID
+  --tenant ID     Target tenant ID (default: config.yaml tenant_id or default)
+  --vertical ID   Target vertical ID (default: config.yaml vertical_id)
   --timeout DUR   gRPC request timeout (default: 30s)
 
 Quickstart:
