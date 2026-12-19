@@ -100,7 +100,14 @@ func runInit(ctx context.Context, paths NodePaths, args []string, stdin io.Reade
 			continue
 		}
 		if yes {
-			if err := sess.Submit(step.Default); err != nil {
+			val := step.Default
+			if step.ID == bootstrap.StepIDAPIKey && strings.TrimSpace(val) == "" {
+				val = lookupCloudAPIKeyFromEnv(provider)
+			}
+			if err := sess.Submit(val); err != nil {
+				if step.ID == bootstrap.StepIDAPIKey {
+					return fmt.Errorf("non-interactive step %s: %w (hint: set OPENAI_API_KEY / ANTHROPIC_API_KEY / GEMINI_API_KEY or pass --profile deterministic)", step.ID, err)
+				}
 				return fmt.Errorf("non-interactive step %s: %w", step.ID, err)
 			}
 			continue

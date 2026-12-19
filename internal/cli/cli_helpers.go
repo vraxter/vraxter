@@ -204,3 +204,23 @@ func resolveDefaultUDSPrincipal(cfg config.VerticalConfig, explicit string) stri
 	}
 	return "local-admin"
 }
+
+// lookupCloudAPIKeyFromEnv resolves a cloud LLM API key for non-interactive
+// `vraxter init --yes --profile cloud` from standard provider environment variables.
+func lookupCloudAPIKeyFromEnv(provider string) string {
+	order := []string{"OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "VRAXTER_API_KEY"}
+	switch strings.ToLower(strings.TrimSpace(provider)) {
+	case "anthropic":
+		order = []string{"ANTHROPIC_API_KEY", "VRAXTER_API_KEY"}
+	case "gemini":
+		order = []string{"GEMINI_API_KEY", "VRAXTER_API_KEY"}
+	case "openai":
+		order = []string{"OPENAI_API_KEY", "VRAXTER_API_KEY"}
+	}
+	for _, k := range order {
+		if v := strings.TrimSpace(os.Getenv(k)); v != "" {
+			return v
+		}
+	}
+	return ""
+}
