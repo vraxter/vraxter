@@ -3,9 +3,9 @@ module github.com/vraxter/vraxter
 go 1.26.3
 
 require (
-	github.com/vraxter/core v1.9.3
+	github.com/vraxter/core v1.9.4
 	github.com/vraxter/hub/client v1.0.0
-	github.com/vraxter/ui v1.7.0
+	github.com/vraxter/ui v1.8.1
 	go.yaml.in/yaml/v3 v3.0.6
 	golang.org/x/term v0.48.0
 	google.golang.org/grpc v1.85.0
@@ -52,7 +52,7 @@ require (
 	github.com/yuin/goldmark v1.8.7 // indirect
 	github.com/yuin/goldmark-emoji v1.0.5 // indirect
 	golang.org/x/exp v0.0.0-20240823005443-9b4947da3948 // indirect
-	golang.org/x/net v0.63.0 // indirect
+	golang.org/x/net v0.64.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/sys v0.50.0 // indirect
 	golang.org/x/text v0.44.0 // indirect
