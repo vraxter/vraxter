@@ -44,13 +44,7 @@ func runSkill(ctx context.Context, g GlobalOptions, paths NodePaths, args []stri
 }
 
 func buildHubClient(registryURL, hubPubSpec, authorPubSpec string, lastSeenSeq uint64) (*hubclient.Client, error) {
-	if strings.TrimSpace(registryURL) == "" {
-		if env := strings.TrimSpace(os.Getenv("VRAXTER_HUB_URL")); env != "" {
-			registryURL = env
-		} else {
-			registryURL = DefaultHubRegistryURL
-		}
-	}
+	registryURL, _ = resolveHubRegistryURL(registryURL)
 	if strings.TrimSpace(hubPubSpec) == "" {
 		hubPubSpec = OfficialHubRootPubKeyHex
 	}
@@ -88,11 +82,12 @@ func runSkillSearch(ctx context.Context, args []string, stdout, stderr io.Writer
 	fs.StringVar(&category, "category", "", "filter by category")
 	fs.StringVar(&tier, "trust-tier", "", "filter by trust tier (corporate|ephemeral)")
 	fs.StringVar(&tag, "tag", "", "filter by tag")
-	if err := fs.Parse(args); err != nil {
+	pos, err := parseFlagsInterleaved(fs, args)
+	if err != nil {
 		return err
 	}
-	if query == "" && fs.NArg() > 0 {
-		query = strings.Join(fs.Args(), " ")
+	if query == "" && len(pos) > 0 {
+		query = strings.Join(pos, " ")
 	}
 	cli, err := buildHubClient(registry, hubPub, authorPub, 0)
 	if err != nil {
@@ -102,7 +97,7 @@ func runSkillSearch(ctx context.Context, args []string, stdout, stderr io.Writer
 		Query: query, Category: category, TrustTier: tier, Tag: tag,
 	})
 	if err != nil {
-		return err
+		return wrapHubRegistryError(registry, err)
 	}
 	return printAnyJSON(stdout, map[string]any{
 		"count":  len(entries),
@@ -146,7 +141,7 @@ func runSkillInstall(ctx context.Context, g GlobalOptions, paths NodePaths, args
 	installedVer := readInstalledSkillVersion(skillsDir, name)
 	res, err := cli.InstallFromHub(ctx, name, version, installedVer, skillsDir)
 	if err != nil {
-		return err
+		return wrapHubRegistryError(registry, err)
 	}
 	if newSeq := cli.LastSeenSequence(); newSeq > lastSeq {
 		_ = saveHubLastSeenSequence(paths.HubStatePath, newSeq)
@@ -248,7 +243,7 @@ func runSkillLoad(ctx context.Context, g GlobalOptions, paths NodePaths, args []
 	var manifestPath, wasmPath string
 	fs.StringVar(&manifestPath, "manifest", "", "path to signed manifest JSON")
 	fs.StringVar(&wasmPath, "wasm", "", "path to compiled .wasm binary")
-	if err := fs.Parse(args); err != nil {
+	if _, err := parseFlagsInterleaved(fs, args); err != nil {
 		return err
 	}
 	if manifestPath == "" || wasmPath == "" {
