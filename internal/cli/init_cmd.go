@@ -17,6 +17,7 @@ import (
 
 	"github.com/vraxter/core/pkg/bootstrap"
 	"github.com/vraxter/core/pkg/config"
+	"github.com/vraxter/core/pkg/kernel"
 )
 
 func runInit(ctx context.Context, paths NodePaths, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
@@ -167,14 +168,35 @@ func applyProductionNodeDefaults(paths NodePaths) error {
 	if !slices.Contains(cfg.Security.TrustedSkillPubKeys, OfficialAuthorPubKeyHex) {
 		cfg.Security.TrustedSkillPubKeys = append(cfg.Security.TrustedSkillPubKeys, OfficialAuthorPubKeyHex)
 	}
-	if cfg.DefaultSandboxLimits.MaxFuel < 50_000_000 {
-		cfg.DefaultSandboxLimits.MaxFuel = 50_000_000
+	if cfg.Transport.UDS.Enabled && !cfg.Security.Impersonation.Enabled && len(cfg.Security.RBAC.Bindings) > 0 {
+		allowMut := true
+		cfg.Security.Impersonation = config.ImpersonationConfig{
+			Enabled:           true,
+			AllowedDelegators: []string{cfg.Security.RBAC.Bindings[0].PrincipalID},
+			AllowedTenants:    []string{cfg.TenantID},
+			AllowedVerticals:  []string{cfg.VerticalID},
+			MaxRole:           kernel.RoleSecurityAdmin,
+			AllowMutations:    &allowMut,
+			MaxTTL:            2 * time.Hour,
+		}
+	}
+	if cfg.DefaultSandboxLimits.MaxFuel < 1_000_000_000 {
+		cfg.DefaultSandboxLimits.MaxFuel = 1_000_000_000
 	}
 	if cfg.DefaultSandboxLimits.MaxMemoryPages < 256 {
 		cfg.DefaultSandboxLimits.MaxMemoryPages = 256
 	}
 	if cfg.DefaultSandboxLimits.Timeout < 15*time.Second {
 		cfg.DefaultSandboxLimits.Timeout = 15 * time.Second
+	}
+	if cfg.DefaultSandboxLimits.MaxDiskBytes < 4<<20 {
+		cfg.DefaultSandboxLimits.MaxDiskBytes = 4 << 20
+	}
+	if cfg.DefaultSandboxLimits.MaxFileBytes < 1<<20 {
+		cfg.DefaultSandboxLimits.MaxFileBytes = 1 << 20
+	}
+	if cfg.DefaultSandboxLimits.MaxStdoutBytes < 1<<20 {
+		cfg.DefaultSandboxLimits.MaxStdoutBytes = 1 << 20
 	}
 	if cfg.Cognitive.Enabled && cfg.Cognitive.Provider.IsLocalCapable() && cfg.Cognitive.RequestTimeout < 60*time.Second {
 		cfg.Cognitive.RequestTimeout = 60 * time.Second

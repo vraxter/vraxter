@@ -68,7 +68,13 @@ func runAuditOps(ctx context.Context, conn *grpc.ClientConn, g GlobalOptions, ar
 	switch sub {
 	case "verify":
 		resp, err := cli.VerifyChain(ctx, &vraxterv1.VerifyChainRequest{TenantId: g.Tenant, VerticalId: g.Vertical})
-		return printProtoJSON(stdout, resp, err)
+		if pErr := printProtoJSON(stdout, resp, err); pErr != nil {
+			return pErr
+		}
+		if !resp.GetValid() || !resp.GetDualSinkConsistent() {
+			return fmt.Errorf("audit chain verification failed (broken_at_seq=%d): %s", resp.GetBrokenAtSeq(), resp.GetFailureReason())
+		}
+		return nil
 	case "query":
 		fs := flag.NewFlagSet("vraxter audit query", flag.ContinueOnError)
 		fs.SetOutput(stderr)
@@ -101,14 +107,15 @@ func runTopoOps(ctx context.Context, conn *grpc.ClientConn, g GlobalOptions, arg
 		fs.SetOutput(stderr)
 		var depth int
 		fs.IntVar(&depth, "depth", 3, "max traversal depth")
-		if err := fs.Parse(args[1:]); err != nil {
+		pos, err := parseFlagsInterleaved(fs, args[1:])
+		if err != nil {
 			return err
 		}
-		if fs.NArg() == 0 {
+		if len(pos) == 0 {
 			return errors.New("usage: vraxter topo blast [--depth N] <root-node-id>")
 		}
 		resp, err := cli.QueryBlastRadius(ctx, &vraxterv1.QueryBlastRadiusRequest{
-			TenantId: g.Tenant, VerticalId: g.Vertical, RootNodeId: fs.Arg(0), MaxDepth: int32(depth),
+			TenantId: g.Tenant, VerticalId: g.Vertical, RootNodeId: pos[0], MaxDepth: int32(depth),
 		})
 		return printProtoJSON(stdout, resp, err)
 	case "get":
@@ -305,10 +312,11 @@ func runApprovalOps(ctx context.Context, conn *grpc.ClientConn, g GlobalOptions,
 		fs.StringVar(&nonce, "nonce", "", "cryptographic approval nonce")
 		fs.StringVar(&reason, "reason", "resolved via vraxter CLI", "audit reason")
 		fs.StringVar(&signedFile, "signed-approval", "", "optional personal Ed25519 SignedApprovalObject JSON path")
-		if err := fs.Parse(rest); err != nil {
+		pos, err := parseFlagsInterleaved(fs, rest)
+		if err != nil {
 			return err
 		}
-		if fs.NArg() == 0 || strings.TrimSpace(nonce) == "" {
+		if len(pos) == 0 || strings.TrimSpace(nonce) == "" {
 			return fmt.Errorf("usage: vraxter approval %s --nonce NONCE [--reason R] [--signed-approval FILE] <approval-id>", sub)
 		}
 		var signedRaw []byte
@@ -320,7 +328,7 @@ func runApprovalOps(ctx context.Context, conn *grpc.ClientConn, g GlobalOptions,
 			}
 		}
 		resp, err := cli.ResolveApproval(ctx, &vraxterv1.ResolveApprovalRequest{
-			TenantId: g.Tenant, VerticalId: g.Vertical, ApprovalId: fs.Arg(0),
+			TenantId: g.Tenant, VerticalId: g.Vertical, ApprovalId: pos[0],
 			Nonce: nonce, Decision: sub, Reason: reason, SignedApprovalJson: signedRaw,
 		})
 		return printProtoJSON(stdout, resp, err)
