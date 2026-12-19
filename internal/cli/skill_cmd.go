@@ -129,13 +129,14 @@ func runSkillInstall(ctx context.Context, g GlobalOptions, paths NodePaths, args
 	fs.BoolVar(&allowPolicy, "allow", false, "add explicit allow PolicyRule for this skill and re-sign config.yaml")
 	fs.BoolVar(&requireApproval, "require-approval", false, "add explicit require_approval HITL PolicyRule and re-sign config.yaml")
 	fs.BoolVar(&hotLoad, "hot-load", true, "hot-load the verified skill into a running local daemon if reachable")
-	if err := fs.Parse(args); err != nil {
+	pos, err := parseFlagsInterleaved(fs, args)
+	if err != nil {
 		return err
 	}
-	if fs.NArg() == 0 {
+	if len(pos) == 0 {
 		return errors.New("usage: vraxter skill install [flags] <name>[@version]")
 	}
-	name, version := parseSkillSpec(fs.Arg(0))
+	name, version := parseSkillSpec(pos[0])
 
 	lastSeq := loadHubLastSeenSequence(paths.HubStatePath)
 	cli, err := buildHubClient(registry, hubPub, authorPub, lastSeq)

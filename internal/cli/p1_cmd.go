@@ -27,12 +27,14 @@ func runSkillRun(ctx context.Context, g GlobalOptions, paths NodePaths, args []s
 	fs.Var(&secrets, "secret", "repeatable secret reference name")
 	fs.StringVar(&idempKey, "idempotency-key", "", "optional idempotency key")
 	fs.StringVar(&evidenceOut, "evidence-out", "", "optional path to write signed EvidenceBundle JSON")
-	if err := fs.Parse(args); err != nil {
+	pos, err := parseFlagsInterleaved(fs, args)
+	if err != nil {
 		return err
 	}
-	if fs.NArg() == 0 {
+	if len(pos) == 0 {
 		return errors.New("usage: vraxter skill run [--input JSON | --input-file FILE] [--evidence-out FILE] <skill-name>")
 	}
+	skillName := pos[0]
 	payload := []byte(inputJSON)
 	if strings.TrimSpace(inputFile) != "" {
 		var err error
@@ -49,7 +51,7 @@ func runSkillRun(ctx context.Context, g GlobalOptions, paths NodePaths, args []s
 	defer cancel()
 
 	resp, err := vraxterv1.NewSkillServiceClient(conn).ExecuteSkill(rCtx, &vraxterv1.ExecuteSkillRequest{
-		TenantId: g.Tenant, VerticalId: g.Vertical, SkillName: fs.Arg(0),
+		TenantId: g.Tenant, VerticalId: g.Vertical, SkillName: skillName,
 		InputJson: payload, SecretRefs: secrets, IdempotencyKey: idempKey,
 	})
 	if err != nil {
